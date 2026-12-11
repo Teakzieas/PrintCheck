@@ -54,6 +54,16 @@ fn main() {
             print!("{}", report::summary(&a));
             Ok(())
         })(),
+        "--make-case" if args.len() >= 4 => (|| {
+            let out = PathBuf::from(&args[args.len() - 1]);
+            match args[2].as_str() {
+                "no-supports" if args.len() >= 5 => println!("removed {} support moves", printcheck::cases::strip_supports(&PathBuf::from(&args[3]), &out)?),
+                "interface" if args.len() >= 5 => println!("removed {} filament switches", printcheck::cases::interface_in_model_filament(&PathBuf::from(&args[3]), &out)?),
+                "tall-wall" => std::fs::write(&out, printcheck::cases::tall_thin_wall())?,
+                other => println!("unknown case '{other}'. Use: no-supports <in> <out>, interface <in> <out>, tall-wall <out>"),
+            }
+            Ok(())
+        })(),
         "--trim" if args.len() >= 4 => (|| {
             let (total, kept) = trim::trim_file(&PathBuf::from(&args[2]), &PathBuf::from(&args[3]), 2)?;
             println!("kept {kept} of {total} lines");

@@ -2,3 +2,5 @@
 /samples/*.3mf
 /samples/*.gcode
 /.claude
+/showcase/cases/
+/showcase/raw/

@@ -1,4 +1,5 @@
 pub mod analysis;
+pub mod cases;
 pub mod chat;
 pub mod geomap;
 pub mod icon;
