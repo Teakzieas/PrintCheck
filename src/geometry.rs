@@ -597,7 +597,8 @@ impl GeoBuilder {
         }
         // Overhang angle of every cell that is new in this layer.
         if layer > 1 && !solid.is_empty() {
-            let fresh = solid.and_not(&self.support).and_not(&self.prev_model);
+            // Only cells that were really extruded in this layer; the filled area is for looking down, not up.
+            let fresh = self.model.and_not(&self.prev_model);
             if !fresh.is_empty() {
                 let mut sup_near = Bits::new(self.w, self.h);
                 for s in &self.support_history {

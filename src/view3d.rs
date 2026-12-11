@@ -32,8 +32,22 @@ struct Voxel {
     bottom: bool,
 }
 
+#[derive(Clone, Copy)]
+struct OverVoxel {
+    x: u16,
+    y: u16,
+    layer: u16,
+    angle: u8,
+    span: u8,
+    supported: bool,
+}
+
 pub struct View3d {
     voxels: Vec<Voxel>,
+    over: Vec<OverVoxel>,
+    /// Highlight overhangs at least this many degrees from vertical.
+    pub show_overhang: bool,
+    pub overhang_deg: u8,
     z_of: Vec<f32>,
     centre: [f32; 3],
     radius: f32,
@@ -47,7 +61,7 @@ pub struct View3d {
     pub cut: u32,
     max_layer: u32,
     tex: Option<egui::TextureHandle>,
-    key: (i32, i32, i32, bool, bool, bool, u32, usize, usize, i32, i32),
+    key: ((i32, i32, i32, bool, bool, bool, u32, usize, usize, i32, i32), (bool, u8)),
     zbuf: Vec<f32>,
 }
 
@@ -70,6 +84,7 @@ fn surface(cur: &Bits, above: Option<&Bits>, below: Option<&Bits>, class: u8, la
 impl View3d {
     pub fn new(g: &Geometry) -> View3d {
         let mut voxels = Vec::new();
+        let mut over = Vec::new();
         let mut z_of = vec![0.0f32; g.layers.iter().map(|l| l.layer as usize).max().unwrap_or(0) + 2];
         let empty = Bits::new(g.w, g.h);
         for (i, l) in g.layers.iter().enumerate() {
@@ -92,6 +107,9 @@ impl View3d {
             surface(&l.interface, above_any.as_ref().or(Some(&empty)), below, CLASS_INTERFACE, layer, &mut voxels);
             let brim = l.brim.and_not(&l.solid).and_not(&l.support);
             surface(&brim, above_any.as_ref(), below, CLASS_BRIM, layer, &mut voxels);
+            for o in &l.overhangs {
+                over.push(OverVoxel { x: o.x, y: o.y, layer, angle: o.angle, span: o.span, supported: o.supported });
+            }
             for (x, y, _, bridge) in &l.unsupported {
                 voxels.push(Voxel { x: *x, y: *y, layer, class: if *bridge { CLASS_AIR_BRIDGE } else { CLASS_AIR }, nx: 0, ny: 0, top: true, bottom: true });
             }
@@ -105,6 +123,9 @@ impl View3d {
         let max_layer = g.layers.iter().map(|l| l.layer).max().unwrap_or(1);
         View3d {
             voxels,
+            over,
+            show_overhang: true,
+            overhang_deg: 45,
             z_of,
             centre,
             radius: radius.max(10.0),
@@ -118,7 +139,7 @@ impl View3d {
             cut: max_layer,
             max_layer,
             tex: None,
-            key: (0, 0, 0, false, false, false, 0, 0, 0, 0, 0),
+            key: ((0, 0, 0, false, false, false, 0, 0, 0, 0, 0), (false, 0)),
             zbuf: Vec::new(),
         }
     }
@@ -274,6 +295,53 @@ impl View3d {
                 }
             }
         }
+        // Overhang highlight: every surface step steeper than the chosen angle.
+        // Yellow has support under it; orange to red does not, redder when flatter.
+        if self.show_overhang {
+            let thr = self.overhang_deg;
+            let max_layer = self.max_layer;
+            for o in &self.over {
+                if o.angle < thr || o.layer as u32 > self.cut {
+                    continue;
+                }
+                let col = if o.supported {
+                    [250.0, 226.0, 84.0]
+                } else {
+                    let t = ((o.angle as f32 - 40.0) / 50.0).clamp(0.0, 1.0);
+                    [255.0, 160.0 - 110.0 * t, 40.0 + 10.0 * t]
+                };
+                for dl in 0..o.span.max(1) as u32 {
+                    let layer = o.layer as u32 + dl;
+                    if layer > self.cut || layer > max_layer {
+                        break;
+                    }
+                    let v = Voxel { x: o.x, y: o.y, layer: layer as u16, class: CLASS_MODEL, nx: 0, ny: 0, top: false, bottom: true };
+                    let (px, py, depth) = project(&v, self.z_of[layer as usize]);
+                    let (ix, iy) = (px as i32, py as i32);
+                    for dy in -half..=half {
+                        let yy = iy + dy;
+                        if yy < 0 || yy >= h as i32 {
+                            continue;
+                        }
+                        for dx in -half..=half {
+                            let xx = ix + dx;
+                            if xx < 0 || xx >= w as i32 {
+                                continue;
+                            }
+                            let i = yy as usize * w + xx as usize;
+                            if depth <= self.zbuf[i] + 1.2 {
+                                img.pixels[i] = Color32::from_rgb(col[0] as u8, col[1] as u8, col[2] as u8);
+                                self.zbuf[i] = self.zbuf[i].min(depth);
+                            } else if self.xray && !o.supported {
+                                let p = img.pixels[i];
+                                let mix = |a: u8, c: f32| (a as f32 * 0.72 + c * 0.28) as u8;
+                                img.pixels[i] = Color32::from_rgb(mix(p.r(), col[0]), mix(p.g(), col[1]), mix(p.b(), col[2]));
+                            }
+                        }
+                    }
+                }
+            }
+        }
         // Unsupported spots last: bright, a little larger, and optionally visible through the part.
         let big = half + 1;
         for (ix, iy, depth, class) in air {
@@ -307,7 +375,7 @@ impl View3d {
     /// Draws the view and handles rotating and zooming. Returns the widget response.
     pub fn ui(&mut self, ui: &mut egui::Ui, g: &Geometry, size: egui::Vec2) -> egui::Response {
         let (w, h) = ((size.x as usize).clamp(200, 1400), (size.y as usize).clamp(200, 1000));
-        let key = ((self.yaw * 500.0) as i32, (self.pitch * 500.0) as i32, (self.zoom * 200.0) as i32, self.show_model, self.show_support, self.xray, self.cut, w, h, self.pan[0] as i32, self.pan[1] as i32);
+        let key = (((self.yaw * 500.0) as i32, (self.pitch * 500.0) as i32, (self.zoom * 200.0) as i32, self.show_model, self.show_support, self.xray, self.cut, w, h, self.pan[0] as i32, self.pan[1] as i32), (self.show_overhang, self.overhang_deg));
         if self.tex.is_none() || key != self.key {
             let img = self.render(g, w, h);
             match &mut self.tex {

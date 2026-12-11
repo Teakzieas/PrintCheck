@@ -278,6 +278,10 @@ pub fn checks(a: &Analysis) -> Vec<Check> {
         if serious.len() > 10 {
             ev.push(format!("... and {} more. All of them are on the map below.", serious.len() - 10));
         }
+        for deg in [45u8, 60, 75] {
+            let (with, without) = g.overhang_area(deg);
+            ev.push(format!("Overhangs of {deg} degrees or more from vertical: {} mm2 without support under them, {} mm2 with support.", trim_float(without, 0), trim_float(with, 0)));
+        }
         ev.push(format!("Walls the slicer itself marked as overhang: {} mm2 across {} layer(s).", trim_float(overhang_wall, 0), g.layers.iter().filter(|l| l.overhang_wall_area > 0.0).count()));
         ev.push("A bridge that is held at both ends can print fine without support. Sloped overhangs that still rest partly on the layer below are not flagged here.".to_string());
         let no_supports = sup_mm + int_mm <= 0.0;

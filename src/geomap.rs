@@ -16,6 +16,8 @@ const INTERFACE: Color32 = Color32::from_rgb(245, 166, 35);
 const OVERHANG: Color32 = Color32::from_rgb(250, 232, 90);
 const AIR: Color32 = Color32::from_rgb(255, 48, 48);
 const AIR_BRIDGE: Color32 = Color32::from_rgb(255, 96, 208);
+const OVER_SUPPORTED: Color32 = Color32::from_rgb(250, 226, 84);
+const OVER_BARE: Color32 = Color32::from_rgb(255, 110, 44);
 
 pub struct GeoMap {
     layer: u32,
@@ -23,13 +25,15 @@ pub struct GeoMap {
     three_d: bool,
     view: Option<crate::view3d::View3d>,
     tex: Option<egui::TextureHandle>,
-    tex_key: (u32, bool),
+    tex_key: (u32, bool, bool, u8),
+    show_overhang: bool,
+    overhang_deg: u8,
 }
 
 impl GeoMap {
     pub fn new(a: &Analysis) -> Self {
         let layer = a.geometry.serious().first().map(|p| p.layer).unwrap_or(1);
-        GeoMap { layer, whole: true, three_d: true, view: None, tex: None, tex_key: (0, false) }
+        GeoMap { layer, whole: true, three_d: true, view: None, tex: None, tex_key: (0, false, false, 0), show_overhang: true, overhang_deg: 45 }
     }
 
     fn render(&self, g: &Geometry) -> egui::ColorImage {
@@ -53,6 +57,16 @@ impl GeoMap {
             }
             for (x, y) in g.all_interface.cells() {
                 put(x as usize, y as usize, INTERFACE);
+            }
+            if self.show_overhang {
+                // Supported ones first so an unsupported one at the same spot wins.
+                for pass in [true, false] {
+                    for l in &g.layers {
+                        for o in l.overhangs.iter().filter(|o| o.angle >= self.overhang_deg && o.supported == pass) {
+                            put(o.x as usize, o.y as usize, if o.supported { OVER_SUPPORTED } else { OVER_BARE });
+                        }
+                    }
+                }
             }
             for y in y0..=y1 {
                 for x in x0..=x1 {
@@ -84,6 +98,11 @@ impl GeoMap {
             }
             for (x, y) in &l.overhang_walls {
                 put(*x as usize, *y as usize, OVERHANG);
+            }
+            if self.show_overhang {
+                for o in l.overhangs.iter().filter(|o| o.angle >= self.overhang_deg) {
+                    put(o.x as usize, o.y as usize, if o.supported { OVER_SUPPORTED } else { OVER_BARE });
+                }
             }
             for (x, y, _, bridge) in &l.unsupported {
                 put(*x as usize, *y as usize, if *bridge { AIR_BRIDGE } else { AIR });
@@ -160,12 +179,32 @@ impl GeoMap {
                 }
             }
         });
+        // The overhang slider: everything steeper than this angle lights up.
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(&mut self.show_overhang, RichText::new("Highlight overhangs").strong());
+            ui.add_enabled_ui(self.show_overhang, |ui| {
+                ui.spacing_mut().slider_width = 260.0;
+                ui.add(egui::Slider::new(&mut self.overhang_deg, 20..=90).suffix(" deg").text("or steeper"))
+                    .on_hover_text("Angle from vertical: 0 is a vertical wall, 45 a typical limit without support, 90 a flat ceiling. Lower the slider to see gentler overhangs.");
+                let (with, without) = g.overhang_area(self.overhang_deg);
+                ui.label(RichText::new(format!("{} mm2 without support under it", trim_float(without, 0))).color(if without > 0.0 { OVER_BARE } else { theme::GREEN }));
+                ui.label(RichText::new(format!("{} mm2 with support", trim_float(with, 0))).color(MUTED));
+            });
+        });
+        if let Some(v) = self.view.as_mut() {
+            v.show_overhang = self.show_overhang;
+            v.overhang_deg = self.overhang_deg;
+        }
         ui.horizontal_wrapped(|ui| {
             theme::chip(ui, SOLID, "model");
             theme::chip(ui, BRIM, "brim");
             theme::chip(ui, SUPPORT, "support");
             theme::chip(ui, INTERFACE, "support interface");
             theme::chip(ui, AIR, "printed over nothing");
+            if self.show_overhang {
+                theme::chip(ui, OVER_BARE, "overhang, no support");
+                theme::chip(ui, OVER_SUPPORTED, "overhang, supported");
+            }
             if self.three_d || !self.whole {
                 theme::chip(ui, AIR_BRIDGE, "over nothing, as a bridge");
             }
@@ -179,7 +218,7 @@ impl GeoMap {
         });
         ui.add_space(4.0);
 
-        let key = (self.layer, self.whole);
+        let key = (self.layer, self.whole, self.show_overhang, self.overhang_deg);
         if !self.three_d && (self.tex.is_none() || self.tex_key != key) {
             let img = self.render(g);
             self.tex = Some(ui.ctx().load_texture("geomap", img, egui::TextureOptions::NEAREST));
