@@ -8,6 +8,10 @@
 use crate::geometry::{Bits, Geometry, CELL};
 use eframe::egui::{self, Color32};
 
+/// Isometric home view: 45 degrees round, looking down along the cube diagonal.
+const HOME_YAW: f32 = std::f32::consts::FRAC_PI_4;
+const HOME_PITCH: f32 = 0.9553;
+
 const CLASS_MODEL: u8 = 0;
 const CLASS_SUPPORT: u8 = 1;
 const CLASS_INTERFACE: u8 = 2;
@@ -98,8 +102,8 @@ impl View3d {
             z_of,
             centre,
             radius: radius.max(10.0),
-            yaw: 0.6,
-            pitch: 0.95,
+            yaw: HOME_YAW,
+            pitch: HOME_PITCH,
             zoom: 1.5,
             pan: [0.0, 0.0],
             show_model: true,
@@ -114,8 +118,8 @@ impl View3d {
     }
 
     pub fn reset_view(&mut self) {
-        self.yaw = 0.6;
-        self.pitch = 0.95;
+        self.yaw = HOME_YAW;
+        self.pitch = HOME_PITCH;
         self.zoom = 1.5;
         self.pan = [0.0, 0.0];
     }
@@ -275,7 +279,7 @@ impl View3d {
             let d = resp.drag_delta();
             self.yaw += d.x * 0.01;
             // Same direction as Bambu Studio: dragging down tips the view towards the top.
-            self.pitch = (self.pitch - d.y * 0.01).clamp(0.0, std::f32::consts::PI * 0.92);
+            self.pitch = (self.pitch - d.y * 0.01).clamp(0.0, std::f32::consts::PI);
         }
         if resp.hovered() {
             // The wheel zooms here instead of scrolling the page, towards the pointer.
@@ -300,6 +304,84 @@ impl View3d {
         if resp.double_clicked() {
             self.reset_view();
         }
+        self.view_cube(ui, &resp);
         resp
+    }
+
+    /// The orientation cube in the top right corner. Clicking a face looks at
+    /// the print from that side; the Home button goes back to the isometric view.
+    fn view_cube(&mut self, ui: &mut egui::Ui, resp: &egui::Response) {
+        use std::f32::consts::{FRAC_PI_2, PI};
+        let size = 30.0f32;
+        let centre = egui::pos2(resp.rect.right() - 62.0, resp.rect.top() + 84.0);
+        let (sy, cy) = self.yaw.sin_cos();
+        let (sp, cp) = self.pitch.sin_cos();
+        // Same projection as the model: returns screen offset and how much it faces the camera.
+        let proj = |v: [f32; 3]| -> (egui::Vec2, f32) {
+            let xr = v[0] * cy - v[1] * sy;
+            let yr = v[0] * sy + v[1] * cy;
+            (egui::vec2(xr * size, -(yr * cp + v[2] * sp) * size), -yr * sp + v[2] * cp)
+        };
+        // normal, four corners, label, view (yaw, pitch)
+        let faces: [([f32; 3], [[f32; 3]; 4], &str, f32, f32); 6] = [
+            ([0.0, 0.0, 1.0], [[-1.0, -1.0, 1.0], [1.0, -1.0, 1.0], [1.0, 1.0, 1.0], [-1.0, 1.0, 1.0]], "Top", 0.0, 0.0),
+            ([0.0, 0.0, -1.0], [[-1.0, -1.0, -1.0], [1.0, -1.0, -1.0], [1.0, 1.0, -1.0], [-1.0, 1.0, -1.0]], "Bottom", 0.0, PI),
+            ([0.0, -1.0, 0.0], [[-1.0, -1.0, -1.0], [1.0, -1.0, -1.0], [1.0, -1.0, 1.0], [-1.0, -1.0, 1.0]], "Front", 0.0, FRAC_PI_2),
+            ([0.0, 1.0, 0.0], [[-1.0, 1.0, -1.0], [1.0, 1.0, -1.0], [1.0, 1.0, 1.0], [-1.0, 1.0, 1.0]], "Back", PI, FRAC_PI_2),
+            ([1.0, 0.0, 0.0], [[1.0, -1.0, -1.0], [1.0, 1.0, -1.0], [1.0, 1.0, 1.0], [1.0, -1.0, 1.0]], "Right", -FRAC_PI_2, FRAC_PI_2),
+            ([-1.0, 0.0, 0.0], [[-1.0, -1.0, -1.0], [-1.0, 1.0, -1.0], [-1.0, 1.0, 1.0], [-1.0, -1.0, 1.0]], "Left", FRAC_PI_2, FRAC_PI_2),
+        ];
+        let inside = |pts: &[egui::Pos2], p: egui::Pos2| -> bool {
+            let mut sign = 0.0f32;
+            for i in 0..pts.len() {
+                let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+                let cross = (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
+                if cross.abs() < 1e-4 {
+                    continue;
+                }
+                if sign == 0.0 {
+                    sign = cross.signum();
+                } else if cross.signum() != sign {
+                    return false;
+                }
+            }
+            true
+        };
+        let pointer = resp.hover_pos();
+        let painter = ui.painter_at(resp.rect);
+        painter.circle_filled(centre, size * 1.95, egui::Color32::from_rgba_unmultiplied(10, 12, 16, 150));
+        let mut snap: Option<(f32, f32)> = None;
+        for (normal, corners, label, yaw, pitch) in faces {
+            let facing = proj(normal).1;
+            if facing <= 0.02 {
+                continue;
+            }
+            let pts: Vec<egui::Pos2> = corners.iter().map(|c| centre + proj(*c).0).collect();
+            let hovered = pointer.map(|p| inside(&pts, p)).unwrap_or(false);
+            let shade = 0.55 + 0.45 * facing;
+            let fill = if hovered {
+                egui::Color32::from_rgb(38, 198, 176)
+            } else {
+                egui::Color32::from_rgb((74.0 * shade) as u8, (82.0 * shade) as u8, (100.0 * shade) as u8)
+            };
+            painter.add(egui::Shape::convex_polygon(pts.clone(), fill, egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(150, 160, 180))));
+            if facing > 0.42 {
+                let mid = centre + proj(normal).0;
+                let colour = if hovered { egui::Color32::BLACK } else { egui::Color32::from_rgb(230, 234, 242) };
+                painter.text(mid, egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(10.5), colour);
+            }
+            if hovered && resp.clicked() {
+                snap = Some((yaw, pitch));
+            }
+        }
+        if let Some((yaw, pitch)) = snap {
+            self.yaw = yaw;
+            self.pitch = pitch;
+            self.pan = [0.0, 0.0];
+        }
+        let home = egui::Rect::from_center_size(egui::pos2(centre.x, resp.rect.top() + 18.0), egui::vec2(64.0, 22.0));
+        if ui.put(home, egui::Button::new(egui::RichText::new("Home").small().strong())).on_hover_text("Back to the isometric view").clicked() {
+            self.reset_view();
+        }
     }
 }
