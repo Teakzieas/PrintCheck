@@ -294,12 +294,16 @@ impl ChatPanel {
         let can_send = self.claude.is_some() && self.status.usable() && self.running.is_none() && !self.record.dir.as_os_str().is_empty();
         egui::TopBottomPanel::bottom(ui.id().with("chat_input")).resizable(false).show_inside(ui, |ui| {
             ui.add_space(4.0);
+            // Enter sends; it is taken away before the text box can turn it into a new line.
+            let input_id = ui.id().with("chat_text");
+            let had_focus = ui.memory(|m| m.has_focus(input_id));
+            let enter = had_focus && ui.input_mut(|i| if i.modifiers.shift { false } else { i.consume_key(egui::Modifiers::NONE, egui::Key::Enter) });
             let edit = egui::TextEdit::multiline(&mut self.input)
+                .id(input_id)
                 .desired_rows(3)
                 .desired_width(f32::INFINITY)
                 .hint_text(if self.record.dir.as_os_str().is_empty() { "Pick a chat from History to continue it" } else { "Ask about this print. Enter sends, Shift+Enter adds a line." });
             let resp = ui.add(edit);
-            let enter = resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift);
             ui.horizontal(|ui| {
                 if self.running.is_some() {
                     if ui.button("Stop").clicked() {
@@ -310,11 +314,8 @@ impl ChatPanel {
                     }
                     ui.spinner();
                 } else if ui.add_enabled(can_send && !self.input.trim().is_empty(), egui::Button::new("Send")).clicked() || (enter && can_send) {
-                    if enter {
-                        // Enter also typed a newline; drop it.
-                        self.input = self.input.trim_end().to_string();
-                    }
                     self.send(&ctx);
+                    resp.request_focus();
                 }
                 if self.record.total_cost > 0.0 {
                     ui.label(RichText::new(format!("This chat so far: ${:.4} equivalent", self.record.total_cost)).small().color(crate::theme::MUTED))
@@ -349,7 +350,7 @@ impl ChatPanel {
                 if self.streaming.is_empty() {
                     ui.label(RichText::new("working...").color(crate::theme::MUTED));
                 } else {
-                    ui.add(egui::Label::new(self.streaming.clone()).wrap().selectable(true));
+                    ui.add(egui::Label::new(markdown(ui, &self.streaming)).wrap().selectable(true));
                 }
             }
             if self.scroll_to_end {
@@ -396,7 +397,7 @@ fn message_ui(ui: &mut egui::Ui, m: &ChatMsg) {
         }
         "assistant" => {
             ui.label(RichText::new("Claude").strong().color(Color32::from_rgb(90, 190, 170)));
-            ui.add(egui::Label::new(m.text.clone()).wrap().selectable(true));
+            ui.add(egui::Label::new(markdown(ui, &m.text)).wrap().selectable(true));
             if !m.meta.is_empty() {
                 ui.label(RichText::new(&m.meta).small().color(crate::theme::MUTED));
             }
@@ -408,4 +409,52 @@ fn message_ui(ui: &mut egui::Ui, m: &ChatMsg) {
             ui.label(RichText::new(&m.text).color(crate::theme::MUTED));
         }
     }
+}
+
+/// Enough Markdown for chat replies: **bold**, `code`, # headings.
+fn markdown(ui: &egui::Ui, text: &str) -> egui::text::LayoutJob {
+    use egui::text::{LayoutJob, TextFormat};
+    let body = egui::TextStyle::Body.resolve(ui.style());
+    let mono = egui::TextStyle::Monospace.resolve(ui.style());
+    let normal = TextFormat { font_id: body.clone(), color: crate::theme::TEXT, ..Default::default() };
+    let bold = TextFormat { font_id: body.clone(), color: Color32::WHITE, ..Default::default() };
+    let code = TextFormat { font_id: mono, color: Color32::from_rgb(150, 220, 205), background: Color32::from_rgb(30, 35, 45), ..Default::default() };
+    let head = TextFormat { font_id: egui::FontId::proportional(body.size + 2.0), color: Color32::WHITE, ..Default::default() };
+    let mut job = LayoutJob::default();
+    for (n, line) in text.split('\n').enumerate() {
+        if n > 0 {
+            job.append("\n", 0.0, normal.clone());
+        }
+        let trimmed = line.trim_start_matches('#');
+        if trimmed.len() != line.len() && trimmed.starts_with(' ') {
+            job.append(trimmed.trim(), 0.0, head.clone());
+            continue;
+        }
+        let (mut is_bold, mut is_code) = (false, false);
+        let mut buf = String::new();
+        let chars: Vec<char> = line.chars().collect();
+        let mut i = 0;
+        let flush = |job: &mut LayoutJob, buf: &mut String, b: bool, c: bool| {
+            if !buf.is_empty() {
+                job.append(buf, 0.0, if c { code.clone() } else if b { bold.clone() } else { normal.clone() });
+                buf.clear();
+            }
+        };
+        while i < chars.len() {
+            if chars[i] == '`' {
+                flush(&mut job, &mut buf, is_bold, is_code);
+                is_code = !is_code;
+                i += 1;
+            } else if !is_code && chars[i] == '*' && i + 1 < chars.len() && chars[i + 1] == '*' {
+                flush(&mut job, &mut buf, is_bold, is_code);
+                is_bold = !is_bold;
+                i += 2;
+            } else {
+                buf.push(chars[i]);
+                i += 1;
+            }
+        }
+        flush(&mut job, &mut buf, is_bold, is_code);
+    }
+    job
 }

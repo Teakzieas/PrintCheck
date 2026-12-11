@@ -63,6 +63,8 @@ pub fn apply(ctx: &egui::Context) {
     style.spacing.button_padding = egui::vec2(10.0, 4.0);
     style.spacing.interact_size.y = 24.0;
     style.spacing.scroll = egui::style::ScrollStyle::solid();
+    // Text is only selectable where that is asked for (evidence lines, chat replies).
+    style.interaction.selectable_labels = false;
     ctx.set_style(style);
 }
 

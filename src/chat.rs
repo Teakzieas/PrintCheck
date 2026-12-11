@@ -16,7 +16,7 @@ Start by reading the plate_<n>_summary.md file(s); they usually answer the quest
 Use the CSV files (layers, events, filament_changes) when you need per-layer or per-event detail, and the settings file for slicer settings. \
 If a raw plate_<n>.gcode file is present it is very large: never read it whole. Use Grep to find specific commands, \
 or Read with offset and limit to look at a few lines around a line number taken from the CSV files. \
-If no .gcode file is present, the print window has been closed and the raw G-code was deleted; work from the analysis files. \
+The raw G-code is deleted when the print window is closed, also in the middle of a conversation: before saying which files exist, list them again with Glob instead of relying on what you saw earlier. If no .gcode file is present, work from the analysis files. \
 You can only read and search files in this folder; you cannot change anything. \
 Answer briefly and concretely, and quote layer numbers and G-code line numbers. Filaments are numbered from 1 as in Bambu Studio.";
 

@@ -188,6 +188,9 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if !self.focused {
             self.focused = true;
+            if self.dir.is_some() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+            }
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
         if let State::Loading(rx) = &self.state {
