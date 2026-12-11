@@ -36,6 +36,26 @@ when they are hidden behind the model.
 The view is built from 1 mm cells per layer, so fine detail looks blocky. It is meant for seeing where
 things are, not for inspecting surface quality.
 
+### Overhang slider
+
+**Highlight overhangs** lights up every surface that leans out at the chosen angle or steeper. The angle is
+measured from vertical: 0 is a vertical wall, 45 is the usual limit for printing without support, 90 is a
+flat ceiling. Lower the slider to include gentler overhangs.
+
+![Overhang slider](images/overhang-slider.jpg)
+
+| Colour | Meaning |
+|---|---|
+| Orange to red | Overhang with no support material under it. Redder means flatter. |
+| Yellow | Overhang that has support under it |
+| Red / pink | Printed over nothing at all (pink when the slicer prints it as a bridge) |
+
+Next to the slider is the area, in mm2, without and with support at the current angle. The highlight works in
+the 3D view and in the top-down map.
+
+The angle comes from how far the part grows sideways compared with the layers below, on the 1 mm grid, so it
+is approximate: expect steps of roughly 5 to 10 degrees.
+
 ### Top-down map
 
 **Whole print** stacks all layers: every place that ever has supports or is ever printed over nothing.

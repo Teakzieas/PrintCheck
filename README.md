@@ -19,7 +19,7 @@ fans can be adapted to other Bambu printers in a text file.
 
 | Section | What you see |
 |---|---|
-| **Model** | A 3D view (rotate, zoom, pan, cut at any layer, view cube) and a top-down map. Model, brim, supports and support interface are colour coded. Anything printed with nothing underneath it is red. |
+| **Model** | A 3D view (rotate, zoom, pan, cut at any layer, view cube) and a top-down map. Model, brim, supports and support interface are colour coded. An overhang slider highlights every surface steeper than the angle you pick, and shows whether it has support under it. Anything printed with nothing underneath it is red. |
 | **Cooling and temperature** | One chart, by layer or by print time: part fan, auxiliary fan, exhaust fan, filter fan, air duct state and each nozzle temperature, with the active filament and every filament change marked. |
 | **Filament changes** | One row per change: layer, time, from, to, what was printing, and the before and after value of every fan, the duct and both nozzles. |
 | **Checklist** | Supports, support interface, brim, filament swaps, overhangs without support, bed contact. Each has evidence, a status and a tick box. |

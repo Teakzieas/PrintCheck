@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Overhang slider: highlights every surface steeper than a chosen angle, coloured by whether it has support under it.
+
 ## beta 0.1
 
 First public build.
