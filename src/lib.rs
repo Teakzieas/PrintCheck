@@ -10,6 +10,7 @@ pub mod mapping;
 pub mod paths;
 pub mod report;
 pub mod source;
+pub mod theme;
 pub mod timeline;
 pub mod trim;
 pub mod view3d;

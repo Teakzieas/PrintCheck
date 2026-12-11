@@ -14,9 +14,8 @@ use std::io::BufReader;
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver};
 
-pub const RED: Color32 = Color32::from_rgb(235, 87, 87);
-pub const AMBER: Color32 = Color32::from_rgb(242, 178, 60);
-pub const GREEN: Color32 = Color32::from_rgb(80, 190, 120);
+pub use crate::theme::{AMBER, GREEN, RED};
+use crate::theme::{self, MUTED};
 
 pub struct TopGroup {
     pub phase: Phase,
@@ -105,17 +104,7 @@ fn source_is_extracted(_src: &std::path::Path, dir: &std::path::Path) -> bool {
 }
 
 fn style(ctx: &egui::Context) {
-    ctx.set_visuals(egui::Visuals::dark());
-    let mut style = (*ctx.style()).clone();
-    for (ts, font) in style.text_styles.iter_mut() {
-        font.size = match ts {
-            egui::TextStyle::Heading => 19.0,
-            egui::TextStyle::Small => 11.5,
-            _ => 14.0,
-        };
-    }
-    style.spacing.item_spacing = egui::vec2(8.0, 5.0);
-    ctx.set_style(style);
+    theme::apply(ctx);
 }
 
 fn native_options(title: &str, size: [f32; 2], maximized: bool) -> eframe::NativeOptions {
@@ -227,56 +216,63 @@ impl eframe::App for App {
             return;
         }
 
-        egui::TopBottomPanel::top("top").show(ctx, |ui| {
-            ui.add_space(4.0);
+        egui::TopBottomPanel::top("top").frame(egui::Frame::none().fill(theme::CARD).inner_margin(egui::Margin::symmetric(20.0, 12.0))).show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.heading(&self.meta.name);
+                ui.label(RichText::new(&self.meta.name).size(22.0).strong());
                 if self.plates.len() > 1 {
-                    ui.separator();
+                    ui.add_space(10.0);
                     for i in 0..self.plates.len() {
                         let label = format!("Plate {}", self.plates[i].a.meta.plate);
-                        ui.selectable_value(&mut self.current, i, label);
+                        if theme::segment(ui, self.current == i, &label) {
+                            self.current = i;
+                        }
                     }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let label = if self.chat_open { "Hide chat" } else { "Ask Claude" };
-                    if ui.button(RichText::new(label).strong()).clicked() {
+                    if ui.add(egui::Button::new(RichText::new(label).strong().color(Color32::BLACK)).fill(theme::ACCENT).rounding(8.0)).clicked() {
                         self.chat_open = !self.chat_open;
                     }
-                    ui.label(RichText::new("Closing this window deletes the G-code.").weak().small());
+                    ui.label(RichText::new("Closing this window deletes the G-code").color(MUTED).small());
                 });
             });
             if let Some(p) = self.plates.get(self.current) {
                 let a = &p.a;
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(format!(
-                        "{} | {} | {} layers | {} | plate {} | analysed {} lines in {:.1}s",
-                        a.printer,
-                        a.cfg("printer_settings_id"),
-                        a.layer_count(),
-                        a.total_min.map(fmt_minutes).unwrap_or_else(|| "time unknown".into()),
-                        a.meta.plate,
-                        a.line_count,
-                        self.load_seconds
-                    ))
-                    .weak());
+                    ui.label(
+                        RichText::new(format!(
+                            "{}  |  {}  |  {} layers  |  {}  |  plate {}",
+                            a.printer,
+                            a.cfg("printer_settings_id"),
+                            a.layer_count(),
+                            a.total_min.map(fmt_minutes).unwrap_or_else(|| "time unknown".into()),
+                            a.meta.plate,
+                        ))
+                        .color(MUTED),
+                    )
+                    .on_hover_text(format!("Analysed {} G-code lines in {:.1} s", a.line_count, self.load_seconds));
+                    ui.add_space(8.0);
                     for f in &a.filaments {
-                        let (rect, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
-                        ui.painter().rect_filled(rect, 2.0, timeline::filament_colour(f.index));
-                        ui.label(RichText::new(format!("{} {}", a.filament_name(f.index), f.preset)).small());
+                        theme::chip(ui, timeline::filament_colour(f.index), &format!("{}  {}", a.filament_name(f.index), f.preset));
+                    }
+                });
+                // The verdict of every check at a glance; the details are further down.
+                ui.add_space(2.0);
+                ui.horizontal_wrapped(|ui| {
+                    for c in &p.checks {
+                        theme::pill(ui, &format!("{}: {}", c.title, c.status.label().to_lowercase()), status_colour(c.status));
                     }
                 });
             }
-            ui.add_space(2.0);
         });
 
         if self.chat_open {
-            egui::SidePanel::right("chat").resizable(true).default_width(440.0).min_width(320.0).show(ctx, |ui| {
+            egui::SidePanel::right("chat").resizable(true).default_width(440.0).min_width(320.0).frame(egui::Frame::none().fill(theme::CARD).inner_margin(14.0)).show(ctx, |ui| {
                 self.chat.ui(ui);
             });
         }
 
-        egui::CentralPanel::default().show(ctx, |ui| match &self.state {
+        egui::CentralPanel::default().frame(egui::Frame::none().fill(theme::PAGE).inner_margin(egui::Margin { left: 16.0, right: 6.0, top: 12.0, bottom: 0.0 })).show(ctx, |ui| match &self.state {
             State::Loading(_) => {
                 ui.centered_and_justified(|ui| {
                     ui.horizontal(|ui| {
@@ -310,7 +306,9 @@ impl eframe::App for App {
                         if let Some(e) = &mapping_error {
                             ui.colored_label(AMBER, format!("mapping.toml could not be read, the built-in mapping is used instead: {e}"));
                         }
-                        plate_ui(ui, p, ticks, plate_no);
+                        let page_h = ui.clip_rect().height();
+                        ui.set_width(ui.available_width() - 12.0);
+                        plate_ui(ui, p, ticks, plate_no, page_h);
                     });
                 }
             }
@@ -335,90 +333,96 @@ fn status_colour(s: Status) -> Color32 {
     }
 }
 
-fn section(ui: &mut egui::Ui, title: &str) {
-    ui.add_space(14.0);
-    ui.label(RichText::new(title).heading().strong());
-    ui.separator();
-}
-
-fn plate_ui(ui: &mut egui::Ui, p: &mut PlateView, ticks: &mut BTreeMap<String, bool>, plate_no: u32) {
-    // The mistake that must be impossible to miss.
-    let danger: Vec<&Check> = p.checks.iter().filter(|c| c.status == Status::Missing).collect();
-    for c in &danger {
-        egui::Frame::none().fill(Color32::from_rgb(120, 20, 20)).inner_margin(14.0).rounding(6.0).show(ui, |ui| {
+fn plate_ui(ui: &mut egui::Ui, p: &mut PlateView, ticks: &mut BTreeMap<String, bool>, plate_no: u32, page_h: f32) {
+    // The mistake that must be impossible to miss stays above everything else.
+    for c in p.checks.iter().filter(|c| c.status == Status::Missing) {
+        egui::Frame::none().fill(Color32::from_rgb(128, 22, 22)).stroke(egui::Stroke::new(2.0_f32, RED)).inner_margin(16.0).rounding(12.0).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(RichText::new(format!("{}: {}", c.title.to_uppercase(), c.headline)).size(26.0).strong().color(Color32::WHITE));
             if let Some(e) = c.evidence.first() {
                 ui.label(RichText::new(e).color(Color32::WHITE));
             }
         });
-        ui.add_space(6.0);
+        ui.add_space(10.0);
     }
 
-    section(ui, "Checklist");
+    // 1. The model.
+    theme::card(ui, "Model", "supports, brim, interface and anything printed over thin air", |ui| {
+        let h = (page_h - 190.0).clamp(380.0, 900.0);
+        p.map.ui(ui, &p.a, h);
+    });
+
+    // 2. Cooling.
+    theme::card(ui, "Cooling and temperature", "every fan, the air duct and both nozzles", |ui| {
+        p.timeline.ui(ui, &p.a);
+    });
+
+    // 3. Filament changes.
+    theme::card(ui, &format!("Filament changes  ({})", p.a.changes.len()), "state while the old filament was last printing, and when the new one starts", |ui| {
+        changes_table(ui, &p.a);
+    });
+
+    // 4. Checklist.
     let done = p.checks.iter().filter(|c| *ticks.get(&format!("{plate_no}:{}", c.key)).unwrap_or(&false)).count();
-    ui.label(RichText::new(format!("{done} of {} ticked. You can close the window at any time.", p.checks.len())).weak());
-    for c in &p.checks {
-        let col = status_colour(c.status);
-        let key = format!("{plate_no}:{}", c.key);
-        egui::Frame::group(ui.style()).stroke(egui::Stroke::new(1.5_f32, col)).inner_margin(10.0).rounding(6.0).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                let t = ticks.entry(key.clone()).or_insert(false);
-                ui.checkbox(t, "");
-                ui.label(RichText::new(c.title).size(17.0).strong());
-                egui::Frame::none().fill(col).inner_margin(egui::Margin::symmetric(8.0, 2.0)).rounding(4.0).show(ui, |ui| {
-                    ui.label(RichText::new(c.status.label()).strong().color(Color32::BLACK).small());
+    theme::card(ui, "Checklist", &format!("{done} of {} ticked. You can close the window at any time.", p.checks.len()), |ui| {
+        for c in &p.checks {
+            let col = status_colour(c.status);
+            let key = format!("{plate_no}:{}", c.key);
+            let resp = egui::Frame::none().fill(Color32::from_rgb(27, 31, 40)).rounding(10.0).inner_margin(egui::Margin { left: 18.0, right: 12.0, top: 10.0, bottom: 10.0 }).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    let t = ticks.entry(key.clone()).or_insert(false);
+                    ui.checkbox(t, "");
+                    ui.label(RichText::new(c.title).size(16.5).strong());
+                    theme::pill(ui, c.status.label(), col);
+                    ui.label(RichText::new(&c.headline).color(if c.status == Status::Fine { theme::TEXT } else { col }));
                 });
-                ui.label(RichText::new(&c.headline).strong().color(if c.status == Status::Fine { ui.visuals().text_color() } else { col }));
-            });
-            ui.indent(c.key, |ui| {
+                ui.add_space(2.0);
                 for e in &c.evidence {
-                    ui.add(egui::Label::new(RichText::new(e).small()).wrap().selectable(true));
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add_space(28.0);
+                        ui.add(egui::Label::new(RichText::new(e).small().color(MUTED)).wrap().selectable(true));
+                    });
                 }
             });
-        });
-    }
-    let unmapped: Vec<&str> = p.a.features.iter().filter(|f| !f.mapped).map(|f| f.name.as_str()).collect();
-    if !unmapped.is_empty() {
-        ui.colored_label(AMBER, format!("Extrusion types not in mapping.toml (counted as model): {}", unmapped.join(", ")));
-    }
+            // Coloured bar down the left edge.
+            let r = resp.response.rect;
+            ui.painter().rect_filled(egui::Rect::from_min_max(r.left_top(), egui::pos2(r.left() + 4.0, r.bottom())), egui::Rounding { nw: 10.0, sw: 10.0, ne: 0.0, se: 0.0 }, col);
+            ui.add_space(4.0);
+        }
+        let unmapped: Vec<&str> = p.a.features.iter().filter(|f| !f.mapped).map(|f| f.name.as_str()).collect();
+        if !unmapped.is_empty() {
+            ui.colored_label(AMBER, format!("Extrusion types not in mapping.toml (counted as model): {}", unmapped.join(", ")));
+        }
+    });
 
-    section(ui, "Supports and overhangs map");
-    ui.label(RichText::new("Looking down on the plate. Red is model printed with nothing underneath it in the layer below: if that is not a short bridge, a support is missing there.").weak());
-    p.map.ui(ui, &p.a);
+    // 5. Everything else.
+    theme::card(ui, "Cooling changes without a filament change", "what the G-code did on its own, grouped by output and by what was being printed", |ui| {
+        other_changes_ui(ui, p);
+    });
 
-    section(ui, "Cooling and temperature timeline");
-    p.timeline.ui(ui, &p.a);
-
-    section(ui, &format!("Filament changes ({})", p.a.changes.len()));
-    changes_table(ui, &p.a);
-
-    section(ui, "Cooling, duct and temperature changes without a filament change");
-    ui.label(RichText::new("Everything the G-code changed on its own, grouped by output and by what was being printed. Open a group to see every single change.").weak());
-    other_changes_ui(ui, p);
-
-    section(ui, &format!("Unrecognised commands ({})", p.a.unknown.len()));
-    if p.a.unknown.is_empty() {
-        ui.label("None near fan, duct, temperature or filament changes.");
-    } else {
-        ui.label(RichText::new("Commands that are not in mapping.toml and sit inside a filament change or next to a fan, duct or temperature change. Add them to the [commands] table once you know what they do.").weak());
-        egui::Grid::new("unknown").striped(true).num_columns(5).spacing([18.0, 4.0]).show(ui, |ui| {
-            for h in ["Command", "Times", "First line", "Where", "Example"] {
-                ui.label(RichText::new(h).strong());
-            }
-            ui.end_row();
-            for u in &p.a.unknown {
-                ui.label(RichText::new(&u.cmd).monospace().color(AMBER));
-                ui.label(u.count.to_string());
-                ui.label(u.first_line.to_string());
-                ui.label(u.contexts.join("; "));
-                ui.label(RichText::new(&u.example).monospace().small());
+    theme::card(ui, &format!("Unrecognised commands  ({})", p.a.unknown.len()), "not in mapping.toml, inside a filament change or next to a fan, duct or temperature change", |ui| {
+        if p.a.unknown.is_empty() {
+            ui.label("None.");
+        } else {
+            egui::Grid::new("unknown").striped(true).num_columns(5).spacing([18.0, 5.0]).show(ui, |ui| {
+                for h in ["Command", "Times", "First line", "Where", "Example"] {
+                    ui.label(RichText::new(h).strong().small().color(MUTED));
+                }
                 ui.end_row();
-            }
-        });
-    }
-    ui.add_space(30.0);
+                for u in &p.a.unknown {
+                    ui.label(RichText::new(&u.cmd).monospace().color(AMBER));
+                    ui.label(u.count.to_string());
+                    ui.label(u.first_line.to_string());
+                    ui.label(RichText::new(u.contexts.join("; ")).small());
+                    ui.label(RichText::new(&u.example).monospace().small().color(MUTED));
+                    ui.end_row();
+                }
+            });
+            ui.label(RichText::new("Add a line for each to the [commands] table of mapping.toml once you know what it does (tray icon > Open settings folder).").color(MUTED).small());
+        }
+    });
+    ui.add_space(20.0);
 }
 
 fn changes_table(ui: &mut egui::Ui, a: &Analysis) {
@@ -429,14 +433,14 @@ fn changes_table(ui: &mut egui::Ui, a: &Analysis) {
     for ((from, to), n) in a.pair_counts() {
         ui.label(format!("{} -> {}: {} time(s)", a.filament_name(from), a.filament_name(to), n));
     }
-    ui.label(RichText::new("\"Before\" is the state while the old filament was last printing, \"after\" the state when the new filament starts printing. Highlighted rows switch between support material and model material.").weak().small());
-    let hl = Color32::from_rgb(255, 214, 102);
+    ui.label(RichText::new("Highlighted rows switch between support material and model material. A cell shows before -> after when the value changed.").color(MUTED).small());
+    let hl = theme::HIGHLIGHT;
     egui::ScrollArea::horizontal().id_salt("changes_scroll").show(ui, |ui| {
         egui::Grid::new("changes").striped(true).spacing([16.0, 5.0]).show(ui, |ui| {
             let mut heads = vec!["#".to_string(), "Layer".into(), "Time".into(), "From".into(), "To".into(), "Was printing".into(), "Then printing".into()];
             heads.extend(a.outputs.iter().map(|o| o.label.clone()));
             for h in heads {
-                ui.label(RichText::new(h).strong().small());
+                ui.label(RichText::new(h).strong().small().color(MUTED));
             }
             ui.end_row();
             for (i, c) in a.changes.iter().enumerate() {
@@ -453,7 +457,7 @@ fn changes_table(ui: &mut egui::Ui, a: &Analysis) {
                     let (b, af) = (c.before[j], c.after[j]);
                     let same = b == af || (b.is_nan() && af.is_nan());
                     if same {
-                        ui.label(RichText::new(short(o, b)).weak());
+                        ui.label(RichText::new(short(o, b)).color(MUTED));
                     } else {
                         ui.label(RichText::new(format!("{} -> {}", short(o, b), short(o, af))).strong().color(Color32::from_rgb(120, 200, 255)));
                     }

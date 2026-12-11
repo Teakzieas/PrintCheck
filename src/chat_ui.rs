@@ -253,13 +253,13 @@ impl ChatPanel {
         // Status line.
         match &self.status {
             ClaudeStatus::Checking => {
-                ui.label(RichText::new("Checking Claude Code...").weak());
+                ui.label(RichText::new("Checking Claude Code...").color(crate::theme::MUTED));
             }
             ClaudeStatus::Ready(s) => {
-                ui.label(RichText::new(format!("Claude Code: {s}. Uses your subscription; read-only access to this print's files.")).weak().small());
+                ui.label(RichText::new(format!("Claude Code: {s}. Uses your subscription; read-only access to this print's files.")).color(crate::theme::MUTED).small());
             }
             ClaudeStatus::Unknown(s) => {
-                ui.label(RichText::new(format!("Claude Code found; {s}.")).weak().small());
+                ui.label(RichText::new(format!("Claude Code found; {s}.")).color(crate::theme::MUTED).small());
             }
             ClaudeStatus::NotInstalled => {
                 ui.colored_label(Color32::from_rgb(230, 150, 60), "Claude Code was not found on this computer.");
@@ -281,7 +281,7 @@ impl ChatPanel {
             let other = self.print_dir.as_ref().map(|d| *d != self.record.dir).unwrap_or(true);
             let raw = job::has_raw(&self.record.dir);
             let note = if other || !raw { " (analysis files only, the raw G-code is deleted)" } else { "" };
-            ui.label(RichText::new(format!("About: {} [{}]{}", self.record.print_name, self.record.print_date, note)).small().weak());
+            ui.label(RichText::new(format!("About: {} [{}]{}", self.record.print_name, self.record.print_date, note)).small().color(crate::theme::MUTED));
         }
         ui.separator();
 
@@ -317,7 +317,7 @@ impl ChatPanel {
                     self.send(&ctx);
                 }
                 if self.record.total_cost > 0.0 {
-                    ui.label(RichText::new(format!("This chat so far: ${:.4} equivalent", self.record.total_cost)).small().weak())
+                    ui.label(RichText::new(format!("This chat so far: ${:.4} equivalent", self.record.total_cost)).small().color(crate::theme::MUTED))
                         .on_hover_text("Claude Code reports what the reply would cost at API prices. On a subscription this is not billed; it counts against your normal usage limits.");
                 }
             });
@@ -325,7 +325,7 @@ impl ChatPanel {
 
         egui::ScrollArea::vertical().auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
             if self.record.messages.is_empty() && self.running.is_none() {
-                ui.label(RichText::new("Nothing has been sent yet. Claude is only started when you send a message.").weak());
+                ui.label(RichText::new("Nothing has been sent yet. Claude is only started when you send a message.").color(crate::theme::MUTED));
                 ui.add_space(6.0);
                 for q in [
                     "Is there anything risky about the cooling when the print switches between the two materials?",
@@ -344,10 +344,10 @@ impl ChatPanel {
                 ui.add_space(4.0);
                 ui.label(RichText::new(format!("Claude ({})", self.model)).strong().color(Color32::from_rgb(90, 190, 170)));
                 for a in &self.activity {
-                    ui.label(RichText::new(format!("  {a}")).small().weak());
+                    ui.label(RichText::new(format!("  {a}")).small().color(crate::theme::MUTED));
                 }
                 if self.streaming.is_empty() {
-                    ui.label(RichText::new("working...").weak());
+                    ui.label(RichText::new("working...").color(crate::theme::MUTED));
                 } else {
                     ui.add(egui::Label::new(self.streaming.clone()).wrap().selectable(true));
                 }
@@ -373,7 +373,7 @@ impl ChatPanel {
                     ui.label(RichText::new(if rec.title.is_empty() { "(untitled)" } else { &rec.title }).strong());
                     ui.label(RichText::new(format!("{} [{}]", rec.print_name, rec.print_date)).small());
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(format!("{} | {} message(s) | {}", rec.updated, rec.messages.len(), rec.model)).small().weak());
+                        ui.label(RichText::new(format!("{} | {} message(s) | {}", rec.updated, rec.messages.len(), rec.model)).small().color(crate::theme::MUTED));
                         if ui.small_button("Open").clicked() {
                             open = Some(rec.clone());
                         }
@@ -398,14 +398,14 @@ fn message_ui(ui: &mut egui::Ui, m: &ChatMsg) {
             ui.label(RichText::new("Claude").strong().color(Color32::from_rgb(90, 190, 170)));
             ui.add(egui::Label::new(m.text.clone()).wrap().selectable(true));
             if !m.meta.is_empty() {
-                ui.label(RichText::new(&m.meta).small().weak());
+                ui.label(RichText::new(&m.meta).small().color(crate::theme::MUTED));
             }
         }
         "error" => {
             ui.colored_label(Color32::from_rgb(235, 100, 90), m.text.clone());
         }
         _ => {
-            ui.label(RichText::new(&m.text).weak());
+            ui.label(RichText::new(&m.text).color(crate::theme::MUTED));
         }
     }
 }

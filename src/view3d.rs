@@ -11,8 +11,9 @@ use eframe::egui::{self, Color32};
 const CLASS_MODEL: u8 = 0;
 const CLASS_SUPPORT: u8 = 1;
 const CLASS_INTERFACE: u8 = 2;
-const CLASS_AIR: u8 = 3;
-const CLASS_AIR_BRIDGE: u8 = 4;
+const CLASS_BRIM: u8 = 3;
+const CLASS_AIR: u8 = 4;
+const CLASS_AIR_BRIDGE: u8 = 5;
 
 #[derive(Clone, Copy)]
 struct Voxel {
@@ -34,13 +35,14 @@ pub struct View3d {
     pub yaw: f32,
     pub pitch: f32,
     pub zoom: f32,
+    pub pan: [f32; 2],
     pub show_model: bool,
     pub show_support: bool,
     pub xray: bool,
     pub cut: u32,
     max_layer: u32,
     tex: Option<egui::TextureHandle>,
-    key: (i32, i32, i32, bool, bool, bool, u32, usize, usize),
+    key: (i32, i32, i32, bool, bool, bool, u32, usize, usize, i32, i32),
     zbuf: Vec<f32>,
 }
 
@@ -78,6 +80,8 @@ impl View3d {
             let sup_only = l.support.and_not(&l.interface);
             surface(&sup_only, above_any.as_ref(), CLASS_SUPPORT, layer, &mut voxels);
             surface(&l.interface, above_any.as_ref().or(Some(&empty)), CLASS_INTERFACE, layer, &mut voxels);
+            let brim = l.brim.and_not(&l.solid).and_not(&l.support);
+            surface(&brim, above_any.as_ref(), CLASS_BRIM, layer, &mut voxels);
             for (x, y, _, bridge) in &l.unsupported {
                 voxels.push(Voxel { x: *x, y: *y, layer, class: if *bridge { CLASS_AIR_BRIDGE } else { CLASS_AIR }, nx: 0, ny: 0, top: true });
             }
@@ -97,15 +101,23 @@ impl View3d {
             yaw: 0.6,
             pitch: 0.95,
             zoom: 1.5,
+            pan: [0.0, 0.0],
             show_model: true,
             show_support: true,
             xray: true,
             cut: max_layer,
             max_layer,
             tex: None,
-            key: (0, 0, 0, false, false, false, 0, 0, 0),
+            key: (0, 0, 0, false, false, false, 0, 0, 0, 0, 0),
             zbuf: Vec::new(),
         }
+    }
+
+    pub fn reset_view(&mut self) {
+        self.yaw = 0.6;
+        self.pitch = 0.95;
+        self.zoom = 1.5;
+        self.pan = [0.0, 0.0];
     }
 
     pub fn max_layer(&self) -> u32 {
@@ -120,7 +132,7 @@ impl View3d {
         let scale = (w.min(h) as f32 / (2.0 * self.radius)) * self.zoom;
         let (sy, cy) = self.yaw.sin_cos();
         let (sp, cp) = self.pitch.sin_cos();
-        let (hw, hh) = (w as f32 / 2.0, h as f32 / 2.0);
+        let (hw, hh) = (w as f32 / 2.0 + self.pan[0], h as f32 / 2.0 + self.pan[1]);
         // Light fixed to the camera, from the upper left.
         let light = [-0.45f32, -0.35, 0.82];
         let half = ((scale * CELL as f32 * 0.5).ceil() as i32).max(1);
@@ -132,6 +144,7 @@ impl View3d {
                 CLASS_MODEL => [168.0, 174.0, 186.0],
                 CLASS_SUPPORT => [64.0, 128.0, 235.0],
                 CLASS_INTERFACE => [245.0, 166.0, 35.0],
+                CLASS_BRIM => [72.0, 208.0, 132.0],
                 CLASS_AIR_BRIDGE => [255.0, 96.0, 208.0],
                 _ => [255.0, 48.0, 48.0],
             }
@@ -155,7 +168,8 @@ impl View3d {
             }
             let is_air = v.class >= CLASS_AIR;
             if !is_air {
-                if (v.class == CLASS_MODEL && !self.show_model) || (v.class != CLASS_MODEL && !self.show_support) {
+                let is_model = v.class == CLASS_MODEL || v.class == CLASS_BRIM;
+                if (is_model && !self.show_model) || (!is_model && !self.show_support) {
                     continue;
                 }
                 // Level of detail: side cells of skipped layers are dropped, tops are kept.
@@ -241,7 +255,7 @@ impl View3d {
     /// Draws the view and handles rotating and zooming. Returns the widget response.
     pub fn ui(&mut self, ui: &mut egui::Ui, size: egui::Vec2) -> egui::Response {
         let (w, h) = ((size.x as usize).clamp(200, 1400), (size.y as usize).clamp(200, 1000));
-        let key = ((self.yaw * 500.0) as i32, (self.pitch * 500.0) as i32, (self.zoom * 200.0) as i32, self.show_model, self.show_support, self.xray, self.cut, w, h);
+        let key = ((self.yaw * 500.0) as i32, (self.pitch * 500.0) as i32, (self.zoom * 200.0) as i32, self.show_model, self.show_support, self.xray, self.cut, w, h, self.pan[0] as i32, self.pan[1] as i32);
         if self.tex.is_none() || key != self.key {
             let img = self.render(w, h);
             match &mut self.tex {
@@ -252,23 +266,38 @@ impl View3d {
         }
         let tex = self.tex.as_ref().unwrap();
         let resp = ui.add(egui::Image::new((tex.id(), egui::vec2(w as f32, h as f32))).sense(egui::Sense::click_and_drag()));
-        if resp.dragged() {
+        let panning = resp.dragged_by(egui::PointerButton::Secondary) || resp.dragged_by(egui::PointerButton::Middle) || (resp.dragged() && ui.input(|i| i.modifiers.shift));
+        if panning {
+            let d = resp.drag_delta();
+            self.pan[0] += d.x;
+            self.pan[1] += d.y;
+        } else if resp.dragged_by(egui::PointerButton::Primary) {
             let d = resp.drag_delta();
             self.yaw += d.x * 0.01;
             self.pitch = (self.pitch + d.y * 0.01).clamp(0.0, std::f32::consts::FRAC_PI_2);
         }
         if resp.hovered() {
-            let (zoom_delta, ctrl_scroll) = ui.input(|i| (i.zoom_delta(), if i.modifiers.ctrl { i.raw_scroll_delta.y } else { 0.0 }));
-            if zoom_delta != 1.0 {
-                self.zoom = (self.zoom * zoom_delta).clamp(0.4, 12.0);
-            } else if ctrl_scroll != 0.0 {
-                self.zoom = (self.zoom * (1.0 + ctrl_scroll * 0.002)).clamp(0.4, 12.0);
+            // The wheel zooms here instead of scrolling the page, towards the pointer.
+            let (pinch, wheel) = ui.input(|i| (i.zoom_delta(), i.raw_scroll_delta.y));
+            let factor = if pinch != 1.0 { pinch } else if wheel != 0.0 { (1.0 + wheel * 0.0022).clamp(0.5, 2.0) } else { 1.0 };
+            if factor != 1.0 {
+                let new_zoom = (self.zoom * factor).clamp(0.4, 20.0);
+                let f = new_zoom / self.zoom;
+                if let Some(p) = resp.hover_pos() {
+                    let c = resp.rect.center();
+                    let (rx, ry) = (p.x - c.x, p.y - c.y);
+                    self.pan[0] = rx - (rx - self.pan[0]) * f;
+                    self.pan[1] = ry - (ry - self.pan[1]) * f;
+                }
+                self.zoom = new_zoom;
+                ui.input_mut(|i| {
+                    i.smooth_scroll_delta = egui::Vec2::ZERO;
+                    i.raw_scroll_delta = egui::Vec2::ZERO;
+                });
             }
         }
         if resp.double_clicked() {
-            self.yaw = 0.6;
-            self.pitch = 0.95;
-            self.zoom = 1.5;
+            self.reset_view();
         }
         resp
     }

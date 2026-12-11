@@ -132,11 +132,11 @@ impl Timeline {
             if ui.button("Show whole print").clicked() {
                 self.reset = true;
             }
-            ui.label(RichText::new("Ctrl + scroll or right-drag a box to zoom, drag to pan, double-click to reset. Click a legend entry to hide a line.").weak().small());
+            ui.label(RichText::new("Ctrl + scroll or right-drag a box to zoom, drag to pan, double-click to reset. Click a legend entry to hide a line.").color(crate::theme::MUTED).small());
         });
         ui.label(
             RichText::new("Zoomed out: each band is the range a value moved in during that layer. Zoom in to about 30 layers to see every single change. Left scale: fan %. Right scale: nozzle temperature.")
-                .weak()
+                .color(crate::theme::MUTED)
                 .small(),
         );
 
@@ -151,7 +151,7 @@ impl Timeline {
                 ui.painter().rect_filled(rect, 1.0, col);
                 ui.checkbox(&mut self.shown[oi], RichText::new(&o.label).small());
             }
-            ui.label(RichText::new("| strips under the chart: active filament, duct state | dashed lines: filament changes (yellow = support/model switch)").weak().small());
+            ui.label(RichText::new("| strips under the chart: active filament, duct state | dashed lines: filament changes (yellow = support/model switch)").color(crate::theme::MUTED).small());
         });
 
         let m = if self.mode == XMode::Layer { 0 } else { 1 };

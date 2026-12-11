@@ -160,6 +160,7 @@ pub struct LayerGeo {
     pub solid: Bits,
     pub support: Bits,
     pub interface: Bits,
+    pub brim: Bits,
     /// (x, y, reach in cells, printed as bridge)
     pub unsupported: Vec<(u16, u16, u8, bool)>,
     pub overhang_walls: Vec<(u16, u16)>,
@@ -217,6 +218,7 @@ pub struct Geometry {
     pub all_solid: Bits,
     pub all_support: Bits,
     pub all_interface: Bits,
+    pub all_brim: Bits,
     /// Deepest reach of any unsupported cell at that position (0 = none).
     pub all_unsupported: Vec<u8>,
     /// Bounding box of everything drawn, in cells: x0, y0, x1, y1 (inclusive).
@@ -241,6 +243,7 @@ pub struct GeoBuilder {
     model: Bits,
     support: Bits,
     interface: Bits,
+    brim: Bits,
     bridge: Bits,
     overhang: Bits,
     loops: Vec<Vec<(f32, f32)>>,
@@ -267,6 +270,7 @@ impl GeoBuilder {
             model: Bits::new(w, h),
             support: Bits::new(w, h),
             interface: Bits::new(w, h),
+            brim: Bits::new(w, h),
             bridge: Bits::new(w, h),
             overhang: Bits::new(w, h),
             loops: Vec::new(),
@@ -279,7 +283,7 @@ impl GeoBuilder {
             tops: HashMap::new(),
             first_layer_height: 0.2,
             filament_area: 2.405,
-            out: Geometry { w, h, all_solid: Bits::new(w, h), all_support: Bits::new(w, h), all_interface: Bits::new(w, h), all_unsupported: vec![0; w * h], extent: [usize::MAX, usize::MAX, 0, 0], ..Default::default() },
+            out: Geometry { w, h, all_solid: Bits::new(w, h), all_support: Bits::new(w, h), all_interface: Bits::new(w, h), all_brim: Bits::new(w, h), all_unsupported: vec![0; w * h], extent: [usize::MAX, usize::MAX, 0, 0], ..Default::default() },
             any: false,
         }
     }
@@ -335,7 +339,7 @@ impl GeoBuilder {
                     self.support.set(cx, cy);
                     self.interface.set(cx, cy);
                 }
-                Kind::Brim => {}
+                Kind::Brim => self.brim.set(cx, cy),
                 _ => {
                     self.model.set(cx, cy);
                     if kind == Kind::Bridge {
@@ -546,6 +550,8 @@ impl GeoBuilder {
         self.out.all_solid.or_with(&solid);
         self.out.all_support.or_with(&self.support);
         self.out.all_interface.or_with(&self.interface);
+        self.out.all_brim.or_with(&self.brim);
+        lg.brim = self.brim.clone();
         lg.solid = solid.clone();
         lg.support = self.support.clone();
         lg.interface = self.interface.clone();
@@ -563,6 +569,7 @@ impl GeoBuilder {
         self.model.clear();
         self.support.clear();
         self.interface.clear();
+        self.brim.clear();
         self.bridge.clear();
         self.overhang.clear();
         self.loops.clear();
@@ -579,6 +586,7 @@ impl GeoBuilder {
         let mut ext = [usize::MAX, usize::MAX, 0usize, 0usize];
         let mut all = self.out.all_solid.clone();
         all.or_with(&self.out.all_support);
+        all.or_with(&self.out.all_brim);
         for (x, y) in all.cells() {
             let (x, y) = (x as usize, y as usize);
             ext = [ext[0].min(x), ext[1].min(y), ext[2].max(x), ext[3].max(y)];
