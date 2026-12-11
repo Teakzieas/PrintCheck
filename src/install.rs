@@ -45,26 +45,29 @@ pub fn uninstall() -> Result<()> {
     let _ = std::fs::remove_file(paths::log_file());
     // This program cannot delete itself while it runs: a hidden helper removes
     // the folder a moment after it has exited.
-    if cfg!(windows) {
-        let script = format!("ping -n 3 127.0.0.1 >nul & rmdir /s /q \"{}\"", home.display());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // The command line is handed to cmd exactly as written (cmd has its own quoting rules).
+        // The second rmdir has no /s: it only removes the watch folder if it is empty.
+        let script = format!("/c ping -n 3 127.0.0.1 >nul & rmdir /s /q \"{}\" & rmdir \"{}\"", home.display(), settings.watch_folder.display());
         let mut cmd = Command::new("cmd");
-        cmd.args(["/c", &script]);
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x0800_0000);
-        }
+        cmd.raw_arg(script);
+        cmd.creation_flags(0x0800_0000);
         cmd.current_dir(std::env::temp_dir());
         let _ = cmd.spawn();
-    } else {
+    }
+    #[cfg(not(windows))]
+    {
         let _ = std::fs::remove_dir_all(&home);
     }
     println!("Start at login: removed");
     println!("Program folder: {} (removed)", home.display());
-    if removed_watch {
+    let has_files = std::fs::read_dir(&settings.watch_folder).map(|mut d| d.next().is_some()).unwrap_or(false);
+    if removed_watch || !has_files {
         println!("Watch folder:   {} (removed)", settings.watch_folder.display());
     } else {
-        println!("Watch folder:   {} (kept, it is not empty or was already gone)", settings.watch_folder.display());
+        println!("Watch folder:   {} (kept, it still has files in it)", settings.watch_folder.display());
     }
     Ok(())
 }
