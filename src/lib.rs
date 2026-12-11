@@ -10,6 +10,7 @@ pub mod job;
 pub mod mapping;
 pub mod paths;
 pub mod report;
+pub mod setup_ui;
 pub mod source;
 pub mod theme;
 pub mod timeline;

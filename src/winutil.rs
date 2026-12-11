@@ -31,25 +31,6 @@ pub fn open_folder(path: &Path) {
     let _ = Command::new(prog).arg(path).spawn();
 }
 
-/// Puts text on the clipboard.
-pub fn copy_to_clipboard(text: &str) -> bool {
-    use std::io::Write;
-    if !cfg!(windows) {
-        return false;
-    }
-    let mut cmd = Command::new("clip");
-    cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
-    match hidden(&mut cmd).spawn() {
-        Ok(mut child) => {
-            if let Some(mut stdin) = child.stdin.take() {
-                let _ = stdin.write_all(text.as_bytes());
-            }
-            child.wait().map(|s| s.success()).unwrap_or(false)
-        }
-        Err(_) => false,
-    }
-}
-
 const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 const RUN_VALUE: &str = "PrintCheck";
 
@@ -122,3 +103,261 @@ pub fn attach_console() {
 }
 #[cfg(not(windows))]
 pub fn attach_console() {}
+
+/// Runs a command without a window and waits up to `timeout` for it.
+/// Returns its exit code, or None when it could not be started or took too long.
+pub fn run_hidden(cmd: &mut Command, timeout: std::time::Duration) -> Option<i32> {
+    let mut child = hidden(cmd).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().ok()?;
+    let start = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.code(),
+            Ok(None) => {}
+            Err(_) => return None,
+        }
+        if start.elapsed() > timeout {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+/// A string literal for a PowerShell script: single quotes, inner single quotes doubled.
+pub fn ps_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "''"))
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity((bytes.len() + 2) / 3 * 4);
+    for chunk in bytes.chunks(3) {
+        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
+        out.push(T[(n >> 18) as usize & 63] as char);
+        out.push(T[(n >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if chunk.len() > 2 { T[n as usize & 63] as char } else { '=' });
+    }
+    out
+}
+
+/// Runs a PowerShell script without a window and returns its exit code.
+/// The script is passed encoded, so quotes and spaces in it need no escaping
+/// on the command line (string literals inside it still go through `ps_quote`).
+pub fn powershell_code(script: &str) -> Option<i32> {
+    if !cfg!(windows) {
+        return None;
+    }
+    let utf16: Vec<u8> = script.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+    let mut cmd = Command::new("powershell");
+    cmd.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", &base64(&utf16)]);
+    run_hidden(&mut cmd, std::time::Duration::from_secs(30))
+}
+
+/// Runs a PowerShell script without a window. True when it exits with 0.
+pub fn run_powershell(script: &str) -> bool {
+    powershell_code(script) == Some(0)
+}
+
+/// Sets or clears file attributes with `attrib`, e.g. `["+s", "+h"]`. Extra
+/// switches such as `/s` and `/d` go after the path.
+pub fn attrib(flags: &[&str], path: &Path, switches: &[&str]) -> bool {
+    if !cfg!(windows) {
+        return false;
+    }
+    let mut cmd = Command::new("attrib");
+    cmd.args(flags).arg(path).args(switches);
+    run_hidden(&mut cmd, std::time::Duration::from_secs(60)) == Some(0)
+}
+
+const QUICK_ACCESS: &str = "shell:::{679f85cb-0220-4080-b29b-5540cc05aab6}";
+
+/// Pins a folder to Quick access in Explorer. Ok(true) when it was pinned now,
+/// Ok(false) when it already was, Err with a reason otherwise.
+pub fn pin_to_quick_access(folder: &Path) -> Result<bool, String> {
+    if !cfg!(windows) {
+        return Err("only available on Windows".into());
+    }
+    let script = format!(
+        r#"$ErrorActionPreference = 'Stop'
+try {{
+  $f = {folder}.TrimEnd('\')
+  $sh = New-Object -ComObject Shell.Application
+  function Find-Item {{
+    $qa = $sh.Namespace({qa})
+    if ($qa -eq $null) {{ return $null }}
+    foreach ($i in @($qa.Items())) {{ if ($i.Path -and $i.Path.TrimEnd('\') -eq $f) {{ return $i }} }}
+    return $null
+  }}
+  $it = Find-Item
+  if ($it -ne $null) {{
+    $p = $null
+    try {{ $p = $it.ExtendedProperty('System.Home.IsPinned') }} catch {{ }}
+    if ($p -ne $false) {{ exit 2 }}
+  }}
+  $ns = $sh.Namespace($f)
+  if ($ns -eq $null) {{ exit 4 }}
+  $ns.Self.InvokeVerb('pintohome')
+  for ($k = 0; $k -lt 10; $k++) {{
+    Start-Sleep -Milliseconds 300
+    if ((Find-Item) -ne $null) {{ exit 0 }}
+  }}
+  exit 3
+}} catch {{ exit 1 }}"#,
+        folder = ps_quote(&folder.display().to_string()),
+        qa = ps_quote(QUICK_ACCESS),
+    );
+    match powershell_code(&script) {
+        Some(0) => Ok(true),
+        Some(2) => Ok(false),
+        Some(3) => Err("Explorer did not confirm the pin".into()),
+        Some(4) => Err("the folder could not be opened".into()),
+        Some(_) => Err("Explorer refused the request".into()),
+        None => Err("PowerShell could not be run".into()),
+    }
+}
+
+/// Removes a folder from Quick access. Ok(true) when it was there.
+pub fn unpin_from_quick_access(folder: &Path) -> Result<bool, String> {
+    if !cfg!(windows) {
+        return Ok(false);
+    }
+    let script = format!(
+        r#"$ErrorActionPreference = 'Stop'
+try {{
+  $f = {folder}.TrimEnd('\')
+  $sh = New-Object -ComObject Shell.Application
+  $qa = $sh.Namespace({qa})
+  if ($qa -eq $null) {{ exit 2 }}
+  $n = 0
+  foreach ($i in @($qa.Items())) {{
+    if ($i.Path -and $i.Path.TrimEnd('\') -eq $f) {{ $i.InvokeVerb('unpinfromhome'); $n++ }}
+  }}
+  if ($n -eq 0) {{ exit 2 }}
+  Start-Sleep -Milliseconds 500
+  exit 0
+}} catch {{ exit 1 }}"#,
+        folder = ps_quote(&folder.display().to_string()),
+        qa = ps_quote(QUICK_ACCESS),
+    );
+    match powershell_code(&script) {
+        Some(0) => Ok(true),
+        Some(2) => Ok(false),
+        Some(_) => Err("Explorer refused the request".into()),
+        None => Err("PowerShell could not be run".into()),
+    }
+}
+
+/// Where the Start menu shortcut goes.
+pub fn start_menu_shortcut() -> Option<std::path::PathBuf> {
+    let appdata = std::env::var_os("APPDATA")?;
+    Some(std::path::PathBuf::from(appdata).join("Microsoft").join("Windows").join("Start Menu").join("Programs").join("PrintCheck.lnk"))
+}
+
+/// Creates (or replaces) the Start menu shortcut.
+pub fn create_start_menu_shortcut(exe: &Path, ico: &Path) -> bool {
+    if !cfg!(windows) {
+        return false;
+    }
+    let Some(lnk) = start_menu_shortcut() else { return false };
+    if let Some(dir) = lnk.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let workdir = exe.parent().map(|p| p.display().to_string()).unwrap_or_default();
+    let script = format!(
+        r#"$ErrorActionPreference = 'Stop'
+try {{
+  $ws = New-Object -ComObject WScript.Shell
+  $s = $ws.CreateShortcut({lnk})
+  $s.TargetPath = {exe}
+  $s.WorkingDirectory = {workdir}
+  $s.IconLocation = {icon}
+  $s.Description = 'PrintCheck'
+  $s.Save()
+  exit 0
+}} catch {{ exit 1 }}"#,
+        lnk = ps_quote(&lnk.display().to_string()),
+        exe = ps_quote(&exe.display().to_string()),
+        workdir = ps_quote(&workdir),
+        icon = ps_quote(&format!("{},0", ico.display())),
+    );
+    run_powershell(&script) && lnk.exists()
+}
+
+/// Removes the Start menu shortcut. True when it is gone.
+pub fn remove_start_menu_shortcut() -> bool {
+    match start_menu_shortcut() {
+        Some(lnk) => {
+            let _ = std::fs::remove_file(&lnk);
+            !lnk.exists()
+        }
+        None => true,
+    }
+}
+
+const UNINSTALL_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\PrintCheck";
+
+fn reg(args: &[&str]) -> bool {
+    if !cfg!(windows) {
+        return false;
+    }
+    let mut cmd = Command::new("reg");
+    cmd.args(args);
+    run_hidden(&mut cmd, std::time::Duration::from_secs(20)) == Some(0)
+}
+
+/// Adds PrintCheck to Settings > Apps > Installed apps, for the current user.
+pub fn register_uninstall_entry(exe: &Path, ico: &Path, home: &Path, version: &str) -> bool {
+    let uninstall = format!("\"{}\" --uninstall", exe.display());
+    let size_kb = std::fs::metadata(exe).map(|m| m.len() / 1024).unwrap_or(0).to_string();
+    let date = chrono::Local::now().format("%Y%m%d").to_string();
+    let strings: [(&str, String); 7] = [
+        ("DisplayName", "PrintCheck".into()),
+        ("DisplayVersion", version.into()),
+        ("Publisher", "PrintCheck".into()),
+        ("DisplayIcon", ico.display().to_string()),
+        ("InstallLocation", home.display().to_string()),
+        ("UninstallString", uninstall),
+        ("InstallDate", date),
+    ];
+    let mut ok = true;
+    for (name, value) in &strings {
+        ok &= reg(&["add", UNINSTALL_KEY, "/v", name, "/t", "REG_SZ", "/d", value, "/f"]);
+    }
+    for (name, value) in [("NoModify", "1"), ("NoRepair", "1"), ("EstimatedSize", size_kb.as_str())] {
+        ok &= reg(&["add", UNINSTALL_KEY, "/v", name, "/t", "REG_DWORD", "/d", value, "/f"]);
+    }
+    ok
+}
+
+/// Removes the Installed apps entry. True when it is gone.
+pub fn remove_uninstall_entry() -> bool {
+    if !cfg!(windows) {
+        return true;
+    }
+    reg(&["delete", UNINSTALL_KEY, "/f"]) || !reg(&["query", UNINSTALL_KEY])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base64_matches_reference() {
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"M"), "TQ==");
+        assert_eq!(base64(b"Ma"), "TWE=");
+        assert_eq!(base64(b"Man"), "TWFu");
+        assert_eq!(base64(b"hello world"), "aGVsbG8gd29ybGQ=");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn powershell_receives_quoted_strings_intact() {
+        let s = r"C:\Some Folder\it's here";
+        let script = format!("if ({} -eq \"C:\\Some Folder\\it's here\") {{ exit 7 }} else {{ exit 3 }}", ps_quote(s));
+        assert_eq!(powershell_code(&script), Some(7));
+    }
+}

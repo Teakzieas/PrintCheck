@@ -1,14 +1,17 @@
 #![windows_subsystem = "windows"]
 
-use printcheck::{analysis, install, mapping::Mapping, paths, report, trim, viewer, watcher, winutil};
+use printcheck::{analysis, install, mapping::Mapping, paths, report, setup_ui, trim, viewer, watcher, winutil};
 use std::io::BufReader;
 use std::path::PathBuf;
 
 const HELP: &str = "PrintCheck - pre-flight checker for sliced prints
 
-  printcheck                 run in the background (tray icon + folder watcher)
-  printcheck --install       install for this user, start at login, start now
-  printcheck --uninstall     stop, remove start at login, delete all PrintCheck files
+  printcheck                 the installed copy runs in the background (tray icon + folder watcher);
+                             any other copy opens the setup window
+  printcheck --setup         open the setup window (install, update, uninstall)
+  printcheck --watch         run in the background (tray icon + folder watcher)
+  printcheck --install       install for this user with all options, start now
+  printcheck --uninstall     stop, undo the install, delete all PrintCheck files
   printcheck --history       open the saved chats
   printcheck --where         print the watch folder and the other locations
   printcheck --view <dir>    open the window for a working folder (used by the watcher)
@@ -18,11 +21,17 @@ const HELP: &str = "PrintCheck - pre-flight checker for sliced prints
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let mode = args.get(1).map(|s| s.as_str()).unwrap_or("");
-    if !mode.is_empty() && mode != "--view" && mode != "--history" && mode != "--uninstall-finish" {
+    const GUI_MODES: [&str; 6] = ["", "--watch", "--setup", "--view", "--history", "--uninstall-finish"];
+    if !GUI_MODES.contains(&mode) {
         winutil::attach_console();
     }
     let result: anyhow::Result<()> = match mode {
-        "" => watcher::run(),
+        // The installed copy (started at login or from the Start menu) is the
+        // watcher; a downloaded copy that is double-clicked is the installer.
+        "" if paths::running_installed_exe() => watcher::run(),
+        "" => setup_ui::run(),
+        "--watch" => watcher::run(),
+        "--setup" => setup_ui::run(),
         "--view" if args.len() >= 3 => viewer::run_view(PathBuf::from(&args[2])),
         "--history" => viewer::run_history(),
         "--install" => install::install(),

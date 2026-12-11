@@ -48,8 +48,41 @@ pub fn settings_file() -> PathBuf {
 }
 
 /// The watch folder lives next to the program, so there is one place to pin.
+/// It is named after the program, so the pinned folder reads "PrintCheck".
 pub fn default_watch_folder() -> PathBuf {
-    app_home().join("Inbox")
+    app_home().join(APP_NAME)
+}
+
+/// Watch folders that earlier versions used by default.
+pub fn old_default_watch_folders() -> Vec<PathBuf> {
+    vec![app_home().join("Inbox"), home_dir().join("Desktop").join("PrintCheck Inbox")]
+}
+
+/// The program icon as a file, for the folder, the shortcut and Installed apps.
+pub fn icon_file() -> PathBuf {
+    app_home().join("printcheck.ico")
+}
+
+/// Compares two paths the way Windows does: ignoring case, separator style and a trailing separator.
+pub fn same_path(a: &Path, b: &Path) -> bool {
+    let norm = |p: &Path| {
+        let s = p.to_string_lossy().replace('/', "\\").to_lowercase();
+        let s = s.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(s);
+        s.trim_end_matches('\\').to_string()
+    };
+    norm(a) == norm(b)
+}
+
+/// True when this process is the installed copy of the program.
+pub fn running_installed_exe() -> bool {
+    let Ok(me) = std::env::current_exe() else { return false };
+    let target = installed_exe();
+    if !target.exists() {
+        return false;
+    }
+    let me = std::fs::canonicalize(&me).unwrap_or(me);
+    let target = std::fs::canonicalize(&target).unwrap_or(target);
+    same_path(&me, &target)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
