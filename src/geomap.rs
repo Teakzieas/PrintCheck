@@ -197,7 +197,7 @@ impl GeoMap {
             if three_d {
                 if let Some(v) = self.view.as_mut() {
                     egui::Frame::none().rounding(8.0).fill(BG).show(ui, |ui| {
-                        v.ui(ui, egui::vec2(view_w, height));
+                        v.ui(ui, g, egui::vec2(view_w, height));
                     });
                 }
             } else if let Some(tex) = &self.tex {

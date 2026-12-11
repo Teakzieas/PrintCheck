@@ -29,6 +29,7 @@ struct Voxel {
     nx: i8,
     ny: i8,
     top: bool,
+    bottom: bool,
 }
 
 pub struct View3d {
@@ -50,7 +51,7 @@ pub struct View3d {
     zbuf: Vec<f32>,
 }
 
-fn surface(cur: &Bits, above: Option<&Bits>, class: u8, layer: u16, out: &mut Vec<Voxel>) {
+fn surface(cur: &Bits, above: Option<&Bits>, below: Option<&Bits>, class: u8, layer: u16, out: &mut Vec<Voxel>) {
     for (x, y) in cur.cells() {
         let (xi, yi) = (x as usize, y as usize);
         let l = xi == 0 || !cur.get(xi - 1, yi);
@@ -58,8 +59,10 @@ fn surface(cur: &Bits, above: Option<&Bits>, class: u8, layer: u16, out: &mut Ve
         let d = yi == 0 || !cur.get(xi, yi - 1);
         let u = !cur.get(xi, yi + 1);
         let top = above.map(|a| !a.get(xi, yi)).unwrap_or(true);
-        if l || r || d || u || top {
-            out.push(Voxel { x, y, layer, class, nx: r as i8 - l as i8, ny: u as i8 - d as i8, top });
+        // Undersides too: the floor of the part, and anything with air below it.
+        let bottom = below.map(|b| !b.get(xi, yi)).unwrap_or(true);
+        if l || r || d || u || top || bottom {
+            out.push(Voxel { x, y, layer, class, nx: r as i8 - l as i8, ny: u as i8 - d as i8, top, bottom });
         }
     }
 }
@@ -75,19 +78,22 @@ impl View3d {
             let layer = l.layer as u16;
             // Model = solid area minus where supports are drawn.
             let model = l.solid.and_not(&l.support);
-            let above_any = next.map(|n| {
+            let any = |n: &crate::geometry::LayerGeo| {
                 let mut a = n.solid.clone();
                 a.or_with(&n.support);
                 a
-            });
-            surface(&model, above_any.as_ref(), CLASS_MODEL, layer, &mut voxels);
+            };
+            let above_any = next.map(any);
+            let below_any = if i > 0 { g.layers.get(i - 1).map(any) } else { None };
+            let below = below_any.as_ref();
+            surface(&model, above_any.as_ref(), below, CLASS_MODEL, layer, &mut voxels);
             let sup_only = l.support.and_not(&l.interface);
-            surface(&sup_only, above_any.as_ref(), CLASS_SUPPORT, layer, &mut voxels);
-            surface(&l.interface, above_any.as_ref().or(Some(&empty)), CLASS_INTERFACE, layer, &mut voxels);
+            surface(&sup_only, above_any.as_ref(), below, CLASS_SUPPORT, layer, &mut voxels);
+            surface(&l.interface, above_any.as_ref().or(Some(&empty)), below, CLASS_INTERFACE, layer, &mut voxels);
             let brim = l.brim.and_not(&l.solid).and_not(&l.support);
-            surface(&brim, above_any.as_ref(), CLASS_BRIM, layer, &mut voxels);
+            surface(&brim, above_any.as_ref(), below, CLASS_BRIM, layer, &mut voxels);
             for (x, y, _, bridge) in &l.unsupported {
-                voxels.push(Voxel { x: *x, y: *y, layer, class: if *bridge { CLASS_AIR_BRIDGE } else { CLASS_AIR }, nx: 0, ny: 0, top: true });
+                voxels.push(Voxel { x: *x, y: *y, layer, class: if *bridge { CLASS_AIR_BRIDGE } else { CLASS_AIR }, nx: 0, ny: 0, top: true, bottom: true });
             }
         }
         let [x0, y0, x1, y1] = g.extent;
@@ -128,7 +134,7 @@ impl View3d {
         self.max_layer
     }
 
-    fn render(&mut self, w: usize, h: usize) -> egui::ColorImage {
+    fn render(&mut self, g: &Geometry, w: usize, h: usize) -> egui::ColorImage {
         let bg = Color32::from_rgb(22, 24, 28);
         let mut img = egui::ColorImage::new([w, h], bg);
         self.zbuf.clear();
@@ -178,7 +184,7 @@ impl View3d {
                 }
                 // Level of detail: side cells of skipped layers are dropped, tops are kept.
                 let at_cut = v.layer as u32 == self.cut;
-                if step > 1 && !v.top && !at_cut && v.layer % step != 0 {
+                if step > 1 && !v.top && !v.bottom && !at_cut && v.layer % step != 0 {
                     continue;
                 }
             }
@@ -194,10 +200,13 @@ impl View3d {
             }
             // Shade from the surface direction, rotated with the view.
             let top = v.top || v.layer as u32 == self.cut;
-            let (nx, ny, nz) = if top && v.nx == 0 && v.ny == 0 {
-                (0.0, 0.0, 1.0)
+            // Seen from below, the underside is the face that matters.
+            let from_below = cp < 0.0;
+            let zdir = if from_below && v.bottom { -1.0 } else if top { 1.0 } else if v.bottom { -1.0 } else { 0.0 };
+            let (nx, ny, nz) = if zdir != 0.0 && v.nx == 0 && v.ny == 0 {
+                (0.0, 0.0, zdir)
             } else {
-                let n = [v.nx as f32, v.ny as f32, if top { 0.8 } else { 0.0 }];
+                let n = [v.nx as f32, v.ny as f32, 0.8 * zdir];
                 let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(0.001);
                 (n[0] / len, n[1] / len, n[2] / len)
             };
@@ -222,6 +231,45 @@ impl View3d {
                     if depth < self.zbuf[i] {
                         self.zbuf[i] = depth;
                         img.pixels[i] = col;
+                    }
+                }
+            }
+        }
+        // The cut itself: the whole cross-section of that layer, so the part does not look hollow.
+        if self.cut < self.max_layer {
+            if let Some(l) = g.layer(self.cut) {
+                let z = self.z_of[l.layer as usize];
+                let model = l.solid.and_not(&l.support);
+                let sup_only = l.support.and_not(&l.interface);
+                let facing = (cp * light[2] + sp * -light[1]).max(0.0);
+                let shade = 0.38 + 0.62 * facing;
+                for (bits, class, on) in [(&model, CLASS_MODEL, self.show_model), (&sup_only, CLASS_SUPPORT, self.show_support), (&l.interface, CLASS_INTERFACE, self.show_support), (&l.brim, CLASS_BRIM, self.show_model)] {
+                    if !on {
+                        continue;
+                    }
+                    let b = base(class);
+                    let col = Color32::from_rgb((b[0] * shade) as u8, (b[1] * shade) as u8, (b[2] * shade) as u8);
+                    for (x, y) in bits.cells() {
+                        let v = Voxel { x, y, layer: l.layer as u16, class, nx: 0, ny: 0, top: true, bottom: false };
+                        let (px, py, depth) = project(&v, z);
+                        let (ix, iy) = (px as i32, py as i32);
+                        for dy in -half..=half {
+                            let yy = iy + dy;
+                            if yy < 0 || yy >= h as i32 {
+                                continue;
+                            }
+                            for dx in -half..=half {
+                                let xx = ix + dx;
+                                if xx < 0 || xx >= w as i32 {
+                                    continue;
+                                }
+                                let i = yy as usize * w + xx as usize;
+                                if depth < self.zbuf[i] {
+                                    self.zbuf[i] = depth;
+                                    img.pixels[i] = col;
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -257,11 +305,11 @@ impl View3d {
     }
 
     /// Draws the view and handles rotating and zooming. Returns the widget response.
-    pub fn ui(&mut self, ui: &mut egui::Ui, size: egui::Vec2) -> egui::Response {
+    pub fn ui(&mut self, ui: &mut egui::Ui, g: &Geometry, size: egui::Vec2) -> egui::Response {
         let (w, h) = ((size.x as usize).clamp(200, 1400), (size.y as usize).clamp(200, 1000));
         let key = ((self.yaw * 500.0) as i32, (self.pitch * 500.0) as i32, (self.zoom * 200.0) as i32, self.show_model, self.show_support, self.xray, self.cut, w, h, self.pan[0] as i32, self.pan[1] as i32);
         if self.tex.is_none() || key != self.key {
-            let img = self.render(w, h);
+            let img = self.render(g, w, h);
             match &mut self.tex {
                 Some(t) => t.set(img, egui::TextureOptions::LINEAR),
                 None => self.tex = Some(ui.ctx().load_texture("view3d", img, egui::TextureOptions::LINEAR)),
