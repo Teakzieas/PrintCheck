@@ -12,6 +12,7 @@ pub mod report;
 pub mod source;
 pub mod timeline;
 pub mod trim;
+pub mod view3d;
 pub mod viewer;
 pub mod watcher;
 pub mod winutil;

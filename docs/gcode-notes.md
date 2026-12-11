@@ -186,3 +186,24 @@ Commented by Bambu or by the start G-code and therefore taken as known: `M620`/`
 - A plain `.gcode` export (expected to be identical to the plate file).
 - Chamber or aux fan changes during the print: this profile only sets them in start and end G-code,
   plus one `M106 P2 S102` at layer 1.
+
+## Second sample
+
+`samples/Sent to printer 2026-12-10 (Bambu project)_plate_2.gcode.3mf`: one plate of a two-plate project
+(602 layers, 2,809,884 lines, 75 MB of G-code, 28 filament changes).
+
+- The zip holds only `Metadata/plate_2.gcode`: a "send/export plate" file contains the G-code of the exported plate only,
+  under its own plate number. `slice_info.config` has one `<plate>` block with `index = 2`. The app therefore takes the
+  plate number from the entry name and never assumes plate 1.
+- `support_type = normal(manual)` (painted supports) and `brim_type = brim_ears` (painted brim). The extrusion types are
+  labelled exactly as in the first sample.
+- No command occurs here that does not occur in the first sample.
+- New `M104`/`M109` comments: `M109 T1 S250 N0 ;Wipe tower interface layer enter` and
+  `M104 T1 S235 N0 C ;Wipe tower interface layer leave restore` (the PETG nozzle is raised to 250 C to print the tower layer
+  that separates the two materials).
+- The PLA preset here is the normal one: the part fan goes to 100 % for every PLA interface layer and back to 30 % for PETG.
+  In the first sample the "(NO FAN)" PLA preset keeps it at 0 %.
+- Part fan values other than 30 % and 50 % appear in the upper layers (31 % to 59 %): the slicer's layer-time cooling.
+
+Still not covered by any sample: tree supports, a file that really contains two plates, a plain `.gcode` export,
+aux / exhaust / filter fan or vent changes during the print.

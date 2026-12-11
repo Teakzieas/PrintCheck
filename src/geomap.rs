@@ -18,6 +18,8 @@ const AIR_BRIDGE: Color32 = Color32::from_rgb(255, 96, 208);
 pub struct GeoMap {
     layer: u32,
     whole: bool,
+    three_d: bool,
+    view: Option<crate::view3d::View3d>,
     tex: Option<egui::TextureHandle>,
     tex_key: (u32, bool),
 }
@@ -26,7 +28,7 @@ impl GeoMap {
     pub fn new(a: &Analysis) -> Self {
         // Start on the worst spot if there is one.
         let layer = a.geometry.serious().first().map(|p| p.layer).unwrap_or(1);
-        GeoMap { layer, whole: true, tex: None, tex_key: (0, false) }
+        GeoMap { layer, whole: true, three_d: true, view: None, tex: None, tex_key: (0, false) }
     }
 
     fn render(&self, g: &Geometry) -> egui::ColorImage {
@@ -92,7 +94,36 @@ impl GeoMap {
         let n = a.layer_count().max(1);
         self.layer = self.layer.clamp(1, n);
 
+        if self.three_d && self.view.is_none() {
+            self.view = Some(crate::view3d::View3d::new(g));
+        }
         ui.horizontal_wrapped(|ui| {
+            if ui.selectable_label(self.three_d, "3D").on_hover_text("Rotatable 3D view of the print").clicked() {
+                self.three_d = true;
+            }
+            if ui.selectable_label(!self.three_d, "Top-down map").clicked() {
+                self.three_d = false;
+            }
+            ui.separator();
+            if self.three_d {
+                if let Some(v) = self.view.as_mut() {
+                    ui.checkbox(&mut v.show_model, "Model");
+                    ui.checkbox(&mut v.show_support, "Supports");
+                    ui.checkbox(&mut v.xray, "See red spots through the part");
+                    ui.spacing_mut().slider_width = 260.0;
+                    let max = v.max_layer();
+                    ui.add(egui::Slider::new(&mut v.cut, 1..=max).text("cut at layer")).on_hover_text("Hide everything above this layer to look inside");
+                    if ui.button("-").clicked() {
+                        v.zoom = (v.zoom / 1.25).max(0.4);
+                    }
+                    if ui.button("+").clicked() {
+                        v.zoom = (v.zoom * 1.25).min(12.0);
+                    }
+                    ui.label(RichText::new("Drag to rotate, Ctrl + scroll or +/- to zoom, double-click to reset.").weak().small());
+                }
+            }
+        });
+        ui.add_enabled_ui(!self.three_d, |ui| ui.horizontal_wrapped(|ui| {
             if ui.selectable_label(self.whole, "Whole print").on_hover_text("Everything stacked: every place that ever has supports, and every place ever printed over nothing").clicked() {
                 self.whole = true;
             }
@@ -121,7 +152,7 @@ impl GeoMap {
                     .weak());
                 }
             }
-        });
+        }));
         ui.horizontal_wrapped(|ui| {
             let chip = |ui: &mut egui::Ui, c: Color32, t: &str| {
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
@@ -132,8 +163,10 @@ impl GeoMap {
             chip(ui, SUPPORT, "support");
             chip(ui, INTERFACE, "support interface");
             chip(ui, AIR, "printed over nothing");
-            if !self.whole {
+            if self.three_d || !self.whole {
                 chip(ui, AIR_BRIDGE, "over nothing, printed as a bridge");
+            }
+            if !self.three_d && !self.whole {
                 chip(ui, OVERHANG, "wall the slicer marked as overhang");
                 chip(ui, BELOW, "the layer below");
             }
@@ -152,8 +185,14 @@ impl GeoMap {
         let side_width = 420.0f32.min(avail * 0.4);
         let scale = ((avail - side_width - 24.0).max(200.0) / cw).min(560.0 / ch).clamp(1.0, 8.0);
         let mut jump: Option<u32> = None;
+        let three_d = self.three_d;
         ui.horizontal_top(|ui| {
-            if let Some(tex) = &self.tex {
+            if three_d {
+                if let Some(v) = self.view.as_mut() {
+                    let wide = (avail - side_width - 24.0).clamp(300.0, 1000.0);
+                    v.ui(ui, egui::vec2(wide, 560.0));
+                }
+            } else if let Some(tex) = &self.tex {
                 let size = egui::vec2(cw * scale, ch * scale);
                 let resp = ui.add(egui::Image::new((tex.id(), size)).sense(egui::Sense::hover()));
                 if let Some(pos) = resp.hover_pos() {
@@ -228,6 +267,10 @@ impl GeoMap {
         if let Some(l) = jump {
             self.layer = l.clamp(1, n);
             self.whole = false;
+            // In 3D, cut the print open at that layer so the spot is on top.
+            if let Some(v) = self.view.as_mut() {
+                v.cut = l.clamp(1, v.max_layer());
+            }
         }
     }
 }

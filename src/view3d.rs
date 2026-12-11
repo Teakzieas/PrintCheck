@@ -1,0 +1,275 @@
+//! A small software 3D view of the print, built from the per-layer grids.
+//!
+//! Only the surface of each layer is kept (cells with an empty neighbour, or
+//! with nothing printed above them). Each is drawn as a small shaded square
+//! with a depth buffer. No GPU code: it is fast enough to rotate live and
+//! cannot fail on odd graphics drivers.
+
+use crate::geometry::{Bits, Geometry, CELL};
+use eframe::egui::{self, Color32};
+
+const CLASS_MODEL: u8 = 0;
+const CLASS_SUPPORT: u8 = 1;
+const CLASS_INTERFACE: u8 = 2;
+const CLASS_AIR: u8 = 3;
+const CLASS_AIR_BRIDGE: u8 = 4;
+
+#[derive(Clone, Copy)]
+struct Voxel {
+    x: u16,
+    y: u16,
+    layer: u16,
+    class: u8,
+    /// Outward direction of the surface: bit pattern of empty neighbours.
+    nx: i8,
+    ny: i8,
+    top: bool,
+}
+
+pub struct View3d {
+    voxels: Vec<Voxel>,
+    z_of: Vec<f32>,
+    centre: [f32; 3],
+    radius: f32,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub zoom: f32,
+    pub show_model: bool,
+    pub show_support: bool,
+    pub xray: bool,
+    pub cut: u32,
+    max_layer: u32,
+    tex: Option<egui::TextureHandle>,
+    key: (i32, i32, i32, bool, bool, bool, u32, usize, usize),
+    zbuf: Vec<f32>,
+}
+
+fn surface(cur: &Bits, above: Option<&Bits>, class: u8, layer: u16, out: &mut Vec<Voxel>) {
+    for (x, y) in cur.cells() {
+        let (xi, yi) = (x as usize, y as usize);
+        let l = xi == 0 || !cur.get(xi - 1, yi);
+        let r = !cur.get(xi + 1, yi);
+        let d = yi == 0 || !cur.get(xi, yi - 1);
+        let u = !cur.get(xi, yi + 1);
+        let top = above.map(|a| !a.get(xi, yi)).unwrap_or(true);
+        if l || r || d || u || top {
+            out.push(Voxel { x, y, layer, class, nx: r as i8 - l as i8, ny: u as i8 - d as i8, top });
+        }
+    }
+}
+
+impl View3d {
+    pub fn new(g: &Geometry) -> View3d {
+        let mut voxels = Vec::new();
+        let mut z_of = vec![0.0f32; g.layers.iter().map(|l| l.layer as usize).max().unwrap_or(0) + 2];
+        let empty = Bits::new(g.w, g.h);
+        for (i, l) in g.layers.iter().enumerate() {
+            z_of[l.layer as usize] = l.z as f32;
+            let next = g.layers.get(i + 1);
+            let layer = l.layer as u16;
+            // Model = solid area minus where supports are drawn.
+            let model = l.solid.and_not(&l.support);
+            let above_any = next.map(|n| {
+                let mut a = n.solid.clone();
+                a.or_with(&n.support);
+                a
+            });
+            surface(&model, above_any.as_ref(), CLASS_MODEL, layer, &mut voxels);
+            let sup_only = l.support.and_not(&l.interface);
+            surface(&sup_only, above_any.as_ref(), CLASS_SUPPORT, layer, &mut voxels);
+            surface(&l.interface, above_any.as_ref().or(Some(&empty)), CLASS_INTERFACE, layer, &mut voxels);
+            for (x, y, _, bridge) in &l.unsupported {
+                voxels.push(Voxel { x: *x, y: *y, layer, class: if *bridge { CLASS_AIR_BRIDGE } else { CLASS_AIR }, nx: 0, ny: 0, top: true });
+            }
+        }
+        let [x0, y0, x1, y1] = g.extent;
+        let zmax = g.layers.iter().map(|l| l.z as f32).fold(0.0, f32::max);
+        let centre = [(x0 + x1 + 1) as f32 * CELL as f32 / 2.0, (y0 + y1 + 1) as f32 * CELL as f32 / 2.0, zmax / 2.0];
+        let dx = (x1 - x0 + 1) as f32 * CELL as f32;
+        let dy = (y1 - y0 + 1) as f32 * CELL as f32;
+        let radius = (dx * dx + dy * dy + zmax * zmax).sqrt() / 2.0;
+        let max_layer = g.layers.iter().map(|l| l.layer).max().unwrap_or(1);
+        View3d {
+            voxels,
+            z_of,
+            centre,
+            radius: radius.max(10.0),
+            yaw: 0.6,
+            pitch: 0.95,
+            zoom: 1.5,
+            show_model: true,
+            show_support: true,
+            xray: true,
+            cut: max_layer,
+            max_layer,
+            tex: None,
+            key: (0, 0, 0, false, false, false, 0, 0, 0),
+            zbuf: Vec::new(),
+        }
+    }
+
+    pub fn max_layer(&self) -> u32 {
+        self.max_layer
+    }
+
+    fn render(&mut self, w: usize, h: usize) -> egui::ColorImage {
+        let bg = Color32::from_rgb(22, 24, 28);
+        let mut img = egui::ColorImage::new([w, h], bg);
+        self.zbuf.clear();
+        self.zbuf.resize(w * h, f32::INFINITY);
+        let scale = (w.min(h) as f32 / (2.0 * self.radius)) * self.zoom;
+        let (sy, cy) = self.yaw.sin_cos();
+        let (sp, cp) = self.pitch.sin_cos();
+        let (hw, hh) = (w as f32 / 2.0, h as f32 / 2.0);
+        // Light fixed to the camera, from the upper left.
+        let light = [-0.45f32, -0.35, 0.82];
+        let half = ((scale * CELL as f32 * 0.5).ceil() as i32).max(1);
+        // When layers are thinner than a pixel, skip some of them.
+        let layer_px = 0.2 * scale * sp.abs().max(0.15);
+        let step = (0.8 / layer_px.max(0.01)).floor().clamp(1.0, 6.0) as u16;
+        let base = |class: u8| -> [f32; 3] {
+            match class {
+                CLASS_MODEL => [168.0, 174.0, 186.0],
+                CLASS_SUPPORT => [64.0, 128.0, 235.0],
+                CLASS_INTERFACE => [245.0, 166.0, 35.0],
+                CLASS_AIR_BRIDGE => [255.0, 96.0, 208.0],
+                _ => [255.0, 48.0, 48.0],
+            }
+        };
+        let project = |v: &Voxel, z: f32| -> (f32, f32, f32) {
+            let x = (v.x as f32 + 0.5) * CELL as f32 - self.centre[0];
+            let y = (v.y as f32 + 0.5) * CELL as f32 - self.centre[1];
+            let zz = z - self.centre[2];
+            let xr = x * cy - y * sy;
+            let yr = x * sy + y * cy;
+            // Camera looks down at `pitch` from vertical (0 = straight down).
+            let sx = xr * scale + hw;
+            let sy2 = hh - (yr * cp + zz * sp) * scale;
+            let depth = yr * sp - zz * cp;
+            (sx, sy2, depth)
+        };
+        let mut air: Vec<(i32, i32, f32, u8)> = Vec::new();
+        for v in &self.voxels {
+            if v.layer as u32 > self.cut {
+                continue;
+            }
+            let is_air = v.class >= CLASS_AIR;
+            if !is_air {
+                if (v.class == CLASS_MODEL && !self.show_model) || (v.class != CLASS_MODEL && !self.show_support) {
+                    continue;
+                }
+                // Level of detail: side cells of skipped layers are dropped, tops are kept.
+                let at_cut = v.layer as u32 == self.cut;
+                if step > 1 && !v.top && !at_cut && v.layer % step != 0 {
+                    continue;
+                }
+            }
+            let z = self.z_of[v.layer as usize];
+            let (px, py, depth) = project(v, z);
+            let (ix, iy) = (px as i32, py as i32);
+            if ix < -half || iy < -half || ix >= w as i32 + half || iy >= h as i32 + half {
+                continue;
+            }
+            if is_air {
+                air.push((ix, iy, depth, v.class));
+                continue;
+            }
+            // Shade from the surface direction, rotated with the view.
+            let top = v.top || v.layer as u32 == self.cut;
+            let (nx, ny, nz) = if top && v.nx == 0 && v.ny == 0 {
+                (0.0, 0.0, 1.0)
+            } else {
+                let n = [v.nx as f32, v.ny as f32, if top { 0.8 } else { 0.0 }];
+                let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(0.001);
+                (n[0] / len, n[1] / len, n[2] / len)
+            };
+            let vx = nx * cy - ny * sy;
+            let vy = (nx * sy + ny * cy) * cp + nz * sp;
+            let vz = -(nx * sy + ny * cy) * sp + nz * cp;
+            let lambert = (vx * light[0] - vy * light[1] + vz * light[2]).max(0.0);
+            let shade = 0.38 + 0.62 * lambert;
+            let b = base(v.class);
+            let col = Color32::from_rgb((b[0] * shade) as u8, (b[1] * shade) as u8, (b[2] * shade) as u8);
+            for dy in -half..=half {
+                let yy = iy + dy;
+                if yy < 0 || yy >= h as i32 {
+                    continue;
+                }
+                for dx in -half..=half {
+                    let xx = ix + dx;
+                    if xx < 0 || xx >= w as i32 {
+                        continue;
+                    }
+                    let i = yy as usize * w + xx as usize;
+                    if depth < self.zbuf[i] {
+                        self.zbuf[i] = depth;
+                        img.pixels[i] = col;
+                    }
+                }
+            }
+        }
+        // Unsupported spots last: bright, a little larger, and optionally visible through the part.
+        let big = half + 1;
+        for (ix, iy, depth, class) in air {
+            let b = base(class);
+            for dy in -big..=big {
+                let yy = iy + dy;
+                if yy < 0 || yy >= h as i32 {
+                    continue;
+                }
+                for dx in -big..=big {
+                    let xx = ix + dx;
+                    if xx < 0 || xx >= w as i32 {
+                        continue;
+                    }
+                    let i = yy as usize * w + xx as usize;
+                    let visible = depth <= self.zbuf[i] + 1.5;
+                    if visible {
+                        img.pixels[i] = Color32::from_rgb(b[0] as u8, b[1] as u8, b[2] as u8);
+                        self.zbuf[i] = self.zbuf[i].min(depth);
+                    } else if self.xray {
+                        let p = img.pixels[i];
+                        let mix = |a: u8, c: f32| (a as f32 * 0.45 + c * 0.55) as u8;
+                        img.pixels[i] = Color32::from_rgb(mix(p.r(), b[0]), mix(p.g(), b[1]), mix(p.b(), b[2]));
+                    }
+                }
+            }
+        }
+        img
+    }
+
+    /// Draws the view and handles rotating and zooming. Returns the widget response.
+    pub fn ui(&mut self, ui: &mut egui::Ui, size: egui::Vec2) -> egui::Response {
+        let (w, h) = ((size.x as usize).clamp(200, 1400), (size.y as usize).clamp(200, 1000));
+        let key = ((self.yaw * 500.0) as i32, (self.pitch * 500.0) as i32, (self.zoom * 200.0) as i32, self.show_model, self.show_support, self.xray, self.cut, w, h);
+        if self.tex.is_none() || key != self.key {
+            let img = self.render(w, h);
+            match &mut self.tex {
+                Some(t) => t.set(img, egui::TextureOptions::LINEAR),
+                None => self.tex = Some(ui.ctx().load_texture("view3d", img, egui::TextureOptions::LINEAR)),
+            }
+            self.key = key;
+        }
+        let tex = self.tex.as_ref().unwrap();
+        let resp = ui.add(egui::Image::new((tex.id(), egui::vec2(w as f32, h as f32))).sense(egui::Sense::click_and_drag()));
+        if resp.dragged() {
+            let d = resp.drag_delta();
+            self.yaw += d.x * 0.01;
+            self.pitch = (self.pitch + d.y * 0.01).clamp(0.0, std::f32::consts::FRAC_PI_2);
+        }
+        if resp.hovered() {
+            let (zoom_delta, ctrl_scroll) = ui.input(|i| (i.zoom_delta(), if i.modifiers.ctrl { i.raw_scroll_delta.y } else { 0.0 }));
+            if zoom_delta != 1.0 {
+                self.zoom = (self.zoom * zoom_delta).clamp(0.4, 12.0);
+            } else if ctrl_scroll != 0.0 {
+                self.zoom = (self.zoom * (1.0 + ctrl_scroll * 0.002)).clamp(0.4, 12.0);
+            }
+        }
+        if resp.double_clicked() {
+            self.yaw = 0.6;
+            self.pitch = 0.95;
+            self.zoom = 1.5;
+        }
+        resp
+    }
+}

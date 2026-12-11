@@ -118,10 +118,10 @@ fn style(ctx: &egui::Context) {
     ctx.set_style(style);
 }
 
-fn native_options(title: &str, size: [f32; 2]) -> eframe::NativeOptions {
+fn native_options(title: &str, size: [f32; 2], maximized: bool) -> eframe::NativeOptions {
     let icon = egui::IconData { rgba: winutil::icon_rgba(64), width: 64, height: 64 };
     eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_title(title).with_inner_size(size).with_min_inner_size([700.0, 500.0]).with_icon(icon).with_active(true),
+        viewport: egui::ViewportBuilder::default().with_title(title).with_inner_size(size).with_min_inner_size([700.0, 500.0]).with_icon(icon).with_active(true).with_maximized(maximized),
         ..Default::default()
     }
 }
@@ -150,7 +150,7 @@ pub fn run_view(dir: PathBuf) -> Result<()> {
     let name = meta.source_file.clone();
     let res = eframe::run_native(
         &title,
-        native_options(&title, [1500.0, 960.0]),
+        native_options(&title, [1400.0, 860.0], true),
         Box::new(move |cc| {
             style(&cc.egui_ctx);
             let ctx = cc.egui_ctx.clone();
@@ -186,7 +186,7 @@ pub fn run_history() -> Result<()> {
     let title = "PrintCheck - chat history";
     eframe::run_native(
         title,
-        native_options(title, [760.0, 860.0]),
+        native_options(title, [760.0, 820.0], false),
         Box::new(move |cc| {
             style(&cc.egui_ctx);
             Ok(Box::new(app))
