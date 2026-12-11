@@ -3,6 +3,7 @@ name = "printcheck"
 version = "0.1.0"
 edition = "2021"
 description = "Pre-flight checker for sliced Bambu Studio prints"
+repository = "https://github.com/Teakzieas/PrintCheck"
 
 [lib]
 name = "printcheck"
