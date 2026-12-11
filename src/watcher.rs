@@ -43,10 +43,21 @@ struct Candidate {
 
 pub fn run() -> Result<()> {
     std::fs::create_dir_all(paths::app_home())?;
-    let _lock = match single_instance_lock() {
+    // A watcher that was just stopped (by an update) can hold the lock for a moment longer.
+    let mut lock = single_instance_lock();
+    for _ in 0..8 {
+        if lock.is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+        lock = single_instance_lock();
+    }
+    let _lock = match lock {
         Some(l) => l,
         None => {
-            paths::log("watcher: another instance is already running, exiting");
+            // Started again (e.g. from the Start menu) while running: show the folder instead.
+            paths::log("watcher: another instance is already running, opening the watch folder");
+            winutil::open_folder(&Settings::load().watch_folder);
             return Ok(());
         }
     };
@@ -75,18 +86,15 @@ pub fn run() -> Result<()> {
 
     // Tray icon and menu.
     let menu = Menu::new();
+    // Start at login always points at the installed copy, which runs as the
+    // watcher without arguments. A copy that is not installed cannot offer it.
+    let login_exe = paths::installed_exe();
     let m_open = MenuItem::new("Open watch folder", true, None);
-    let m_copy = MenuItem::new("Copy watch folder path", true, None);
-    let m_history = MenuItem::new("Chat history...", true, None);
-    let m_config = MenuItem::new("Open settings folder", true, None);
     let m_pause = CheckMenuItem::new("Pause watching", true, false, None);
-    let m_auto = CheckMenuItem::new("Start at login", true, winutil::autostart_enabled(), None);
+    let m_auto = CheckMenuItem::new("Start at login", login_exe.exists(), winutil::autostart_enabled(), None);
     let m_quit = MenuItem::new("Quit PrintCheck", true, None);
     menu.append_items(&[
         &m_open,
-        &m_copy,
-        &m_history,
-        &m_config,
         &PredefinedMenuItem::separator(),
         &m_pause,
         &m_auto,
@@ -119,12 +127,6 @@ pub fn run() -> Result<()> {
         while let Ok(ev) = MenuEvent::receiver().try_recv() {
             if ev.id == m_open.id() {
                 winutil::open_folder(&watch);
-            } else if ev.id == m_copy.id() {
-                winutil::copy_to_clipboard(&watch.display().to_string());
-            } else if ev.id == m_config.id() {
-                winutil::open_folder(&paths::config_dir());
-            } else if ev.id == m_history.id() {
-                let _ = Command::new(&exe).arg("--history").spawn();
             } else if ev.id == m_pause.id() {
                 paused = m_pause.is_checked();
                 let _ = tray.set_tooltip(Some(tooltip(paused)));
@@ -132,7 +134,7 @@ pub fn run() -> Result<()> {
                 paths::log(if paused { "watching paused" } else { "watching resumed" });
             } else if ev.id == m_auto.id() {
                 let want = m_auto.is_checked();
-                winutil::set_autostart(&exe, want);
+                winutil::set_autostart(&login_exe, want);
                 m_auto.set_checked(winutil::autostart_enabled());
             } else if ev.id == m_quit.id() {
                 paths::log("watcher: quit from tray menu");
