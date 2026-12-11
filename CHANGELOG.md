@@ -1,5 +1,16 @@
 # Changelog
 
+## beta 0.2
+
+- Setup window: double-click `PrintCheck-Setup.exe` to install, update or uninstall. Adds a Start menu entry and
+  an entry under Settings > Apps > Installed apps.
+- The watch folder is now `%LOCALAPPDATA%\PrintCheck\PrintCheck`, has its own icon and is pinned to Quick access.
+  An existing install is moved over automatically.
+- Overhang slider: highlights every surface steeper than a chosen angle, coloured by whether it has support under it.
+- Project logo, used for the program, the tray, the watch folder and the setup window.
+- Tray menu reduced to: open watch folder, pause watching, start at login, quit.
+- Uninstall removes everything reliably, including the Quick access pin.
+
 ## beta 0.1
 
 First public build.
@@ -13,7 +24,4 @@ First public build.
 - Grouped list of cooling changes the G-code makes on its own, and of unrecognised commands.
 - Chat panel that uses the installed Claude Code: model switch, reset, saved history, read-only access.
 - Command mapping in `mapping.toml`, generated from Bambu Lab X2D files.
-- Setup window: install, update and uninstall for the current user without administrator rights. Pins the
-  PrintCheck watch folder to Quick access with its own icon, adds a Start menu entry and an Installed-apps entry.
-- Overhang slider: highlights every surface steeper than a chosen angle, coloured by whether it has support under it.
-- Project logo, used for the program, the watch folder and the setup window.
+- Install, start at login and uninstall for the current user without administrator rights.
