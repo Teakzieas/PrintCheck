@@ -1,0 +1,511 @@
+//! The window that pops up for a dropped file.
+
+use crate::analysis::{self, ranges, trim_float, Analysis, OutputKind, Phase};
+use crate::chat_ui::ChatPanel;
+use crate::checks::{self, ChangeGroup, Check, Status};
+use crate::mapping::Mapping;
+use crate::paths::{self, Settings};
+use crate::report::{self, fmt_minutes};
+use crate::{job, source, timeline, winutil};
+use anyhow::Result;
+use eframe::egui::{self, Color32, RichText};
+use std::collections::BTreeMap;
+use std::io::BufReader;
+use std::path::PathBuf;
+use std::sync::mpsc::{channel, Receiver};
+
+pub const RED: Color32 = Color32::from_rgb(235, 87, 87);
+pub const AMBER: Color32 = Color32::from_rgb(242, 178, 60);
+pub const GREEN: Color32 = Color32::from_rgb(80, 190, 120);
+
+pub struct TopGroup {
+    pub phase: Phase,
+    pub out: usize,
+    pub feature: String,
+    pub total: usize,
+    pub subs: Vec<ChangeGroup>,
+}
+
+pub struct PlateView {
+    pub a: Analysis,
+    pub checks: Vec<Check>,
+    pub groups: Vec<TopGroup>,
+    pub timeline: timeline::Timeline,
+}
+
+impl PlateView {
+    fn new(a: Analysis) -> Self {
+        let checks = checks::checks(&a);
+        let mut groups: Vec<TopGroup> = Vec::new();
+        for g in checks::other_changes(&a) {
+            match groups.iter_mut().find(|t| t.phase == g.phase && t.out == g.out && t.feature == g.feature) {
+                Some(t) => {
+                    t.total += g.events.len();
+                    t.subs.push(g);
+                }
+                None => groups.push(TopGroup { phase: g.phase, out: g.out, feature: g.feature.clone(), total: g.events.len(), subs: vec![g] }),
+            }
+        }
+        let timeline = timeline::Timeline::new(&a);
+        PlateView { a, checks, groups, timeline }
+    }
+}
+
+struct Loaded {
+    plates: Vec<Analysis>,
+    mapping_error: Option<String>,
+    seconds: f64,
+}
+
+enum State {
+    Loading(Receiver<Result<Loaded, String>>),
+    Ready,
+    Failed(String),
+}
+
+pub struct App {
+    dir: Option<PathBuf>,
+    _lock: Option<std::fs::File>,
+    meta: job::PrintMeta,
+    state: State,
+    plates: Vec<PlateView>,
+    current: usize,
+    mapping_error: Option<String>,
+    load_seconds: f64,
+    chat: ChatPanel,
+    chat_open: bool,
+    focused: bool,
+}
+
+fn load(dir: PathBuf, name: String) -> Result<Loaded, String> {
+    let t = std::time::Instant::now();
+    let src = job::source_file(&dir).ok_or_else(|| "The dropped file is no longer in the working folder.".to_string())?;
+    let plates = source::extract_plates(&src, &dir, &name).map_err(|e| format!("{e:#}"))?;
+    let (map, mapping_error) = Mapping::load_or_create(&paths::mapping_file());
+    let mut out = Vec::new();
+    for p in plates {
+        let f = std::fs::File::open(&p.gcode).map_err(|e| format!("cannot open extracted G-code: {e}"))?;
+        let a = analysis::analyze(BufReader::with_capacity(1 << 20, f), &map, p.meta.clone()).map_err(|e| format!("{e:#}"))?;
+        if let Err(e) = report::write_plate(&dir, &a) {
+            paths::log(&format!("could not write analysis files: {e:#}"));
+        }
+        out.push(a);
+    }
+    // The original 3MF is not needed once the plates are extracted.
+    if source_is_extracted(&src, &dir) {
+        let _ = std::fs::remove_dir_all(dir.join("source"));
+    }
+    Ok(Loaded { plates: out, mapping_error, seconds: t.elapsed().as_secs_f64() })
+}
+
+fn source_is_extracted(_src: &std::path::Path, dir: &std::path::Path) -> bool {
+    std::fs::read_dir(dir).map(|rd| rd.flatten().any(|e| e.path().extension().map(|x| x == "gcode").unwrap_or(false))).unwrap_or(false)
+}
+
+fn style(ctx: &egui::Context) {
+    ctx.set_visuals(egui::Visuals::dark());
+    let mut style = (*ctx.style()).clone();
+    for (ts, font) in style.text_styles.iter_mut() {
+        font.size = match ts {
+            egui::TextStyle::Heading => 19.0,
+            egui::TextStyle::Small => 11.5,
+            _ => 14.0,
+        };
+    }
+    style.spacing.item_spacing = egui::vec2(8.0, 5.0);
+    ctx.set_style(style);
+}
+
+fn native_options(title: &str, size: [f32; 2]) -> eframe::NativeOptions {
+    let icon = egui::IconData { rgba: winutil::icon_rgba(64), width: 64, height: 64 };
+    eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default().with_title(title).with_inner_size(size).with_min_inner_size([700.0, 500.0]).with_icon(icon).with_active(true),
+        ..Default::default()
+    }
+}
+
+/// Opens the window for one working folder and blocks until it is closed.
+pub fn run_view(dir: PathBuf) -> Result<()> {
+    let settings = Settings::load();
+    let lock = job::hold_lock(&dir);
+    let meta = job::load_meta(&dir);
+    let (tx, rx) = channel();
+    let title = format!("PrintCheck - {}", meta.name);
+    let chat = ChatPanel::new(settings, Some(dir.clone()), meta.name.clone(), meta.created.clone());
+    let app = App {
+        dir: Some(dir.clone()),
+        _lock: lock,
+        meta: meta.clone(),
+        state: State::Loading(rx),
+        plates: Vec::new(),
+        current: 0,
+        mapping_error: None,
+        load_seconds: 0.0,
+        chat,
+        chat_open: false,
+        focused: false,
+    };
+    let name = meta.source_file.clone();
+    let res = eframe::run_native(
+        &title,
+        native_options(&title, [1500.0, 960.0]),
+        Box::new(move |cc| {
+            style(&cc.egui_ctx);
+            let ctx = cc.egui_ctx.clone();
+            std::thread::spawn(move || {
+                let r = load(dir, name);
+                let _ = tx.send(r);
+                ctx.request_repaint();
+            });
+            Ok(Box::new(app))
+        }),
+    );
+    res.map_err(|e| anyhow::anyhow!("window error: {e}"))
+}
+
+/// A window with only the chat history, for continuing old chats.
+pub fn run_history() -> Result<()> {
+    let settings = Settings::load();
+    let mut chat = ChatPanel::new(settings, None, String::new(), String::new());
+    chat.open_history();
+    let app = App {
+        dir: None,
+        _lock: None,
+        meta: Default::default(),
+        state: State::Ready,
+        plates: Vec::new(),
+        current: 0,
+        mapping_error: None,
+        load_seconds: 0.0,
+        chat,
+        chat_open: true,
+        focused: false,
+    };
+    let title = "PrintCheck - chat history";
+    eframe::run_native(
+        title,
+        native_options(title, [760.0, 860.0]),
+        Box::new(move |cc| {
+            style(&cc.egui_ctx);
+            Ok(Box::new(app))
+        }),
+    )
+    .map_err(|e| anyhow::anyhow!("window error: {e}"))
+}
+
+impl eframe::App for App {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if !self.focused {
+            self.focused = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+        if let State::Loading(rx) = &self.state {
+            if let Ok(res) = rx.try_recv() {
+                match res {
+                    Ok(l) => {
+                        self.mapping_error = l.mapping_error;
+                        self.load_seconds = l.seconds;
+                        self.meta.plates = l.plates.iter().map(|a| a.meta.plate).collect();
+                        self.plates = l.plates.into_iter().map(PlateView::new).collect();
+                        if let Some(d) = &self.dir {
+                            job::save_meta(d, &self.meta);
+                        }
+                        self.state = State::Ready;
+                    }
+                    Err(e) => {
+                        paths::log(&format!("analysis failed: {e}"));
+                        self.state = State::Failed(e);
+                    }
+                }
+            }
+        }
+
+        if self.dir.is_none() {
+            egui::CentralPanel::default().show(ctx, |ui| self.chat.ui(ui));
+            return;
+        }
+
+        egui::TopBottomPanel::top("top").show(ctx, |ui| {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.heading(&self.meta.name);
+                if self.plates.len() > 1 {
+                    ui.separator();
+                    for i in 0..self.plates.len() {
+                        let label = format!("Plate {}", self.plates[i].a.meta.plate);
+                        ui.selectable_value(&mut self.current, i, label);
+                    }
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let label = if self.chat_open { "Hide chat" } else { "Ask Claude" };
+                    if ui.button(RichText::new(label).strong()).clicked() {
+                        self.chat_open = !self.chat_open;
+                    }
+                    ui.label(RichText::new("Closing this window deletes the G-code.").weak().small());
+                });
+            });
+            if let Some(p) = self.plates.get(self.current) {
+                let a = &p.a;
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(format!(
+                        "{} | {} | {} layers | {} | plate {} | analysed {} lines in {:.1}s",
+                        a.printer,
+                        a.cfg("printer_settings_id"),
+                        a.layer_count(),
+                        a.total_min.map(fmt_minutes).unwrap_or_else(|| "time unknown".into()),
+                        a.meta.plate,
+                        a.line_count,
+                        self.load_seconds
+                    ))
+                    .weak());
+                    for f in &a.filaments {
+                        let (rect, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
+                        ui.painter().rect_filled(rect, 2.0, timeline::filament_colour(f.index));
+                        ui.label(RichText::new(format!("{} {}", a.filament_name(f.index), f.preset)).small());
+                    }
+                });
+            }
+            ui.add_space(2.0);
+        });
+
+        if self.chat_open {
+            egui::SidePanel::right("chat").resizable(true).default_width(440.0).min_width(320.0).show(ctx, |ui| {
+                self.chat.ui(ui);
+            });
+        }
+
+        egui::CentralPanel::default().show(ctx, |ui| match &self.state {
+            State::Loading(_) => {
+                ui.centered_and_justified(|ui| {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.heading("Analysing the sliced file...");
+                    });
+                });
+            }
+            State::Failed(e) => {
+                ui.add_space(30.0);
+                ui.colored_label(RED, RichText::new("This file could not be analysed").heading());
+                ui.label(e);
+                ui.label("Closing this window still removes the file, so the watch folder is ready for the next one.");
+            }
+            State::Ready => {
+                let current = self.current.min(self.plates.len().saturating_sub(1));
+                let plate_no = self.plates.get(current).map(|p| p.a.meta.plate).unwrap_or(1);
+                let ticks = &mut self.meta.ticks;
+                let mapping_error = self.mapping_error.clone();
+                if let Some(p) = self.plates.get_mut(current) {
+                    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                        if let Some(e) = &mapping_error {
+                            ui.colored_label(AMBER, format!("mapping.toml could not be read, the built-in mapping is used instead: {e}"));
+                        }
+                        plate_ui(ui, p, ticks, plate_no);
+                    });
+                }
+            }
+        });
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if let Some(dir) = &self.dir {
+            job::save_meta(dir, &self.meta);
+            self._lock = None;
+            job::remove_raw(dir);
+            paths::log(&format!("window closed, raw G-code removed from {}", dir.display()));
+        }
+    }
+}
+
+fn status_colour(s: Status) -> Color32 {
+    match s {
+        Status::Fine => GREEN,
+        Status::Look => AMBER,
+        Status::Missing => RED,
+    }
+}
+
+fn section(ui: &mut egui::Ui, title: &str) {
+    ui.add_space(14.0);
+    ui.label(RichText::new(title).heading().strong());
+    ui.separator();
+}
+
+fn plate_ui(ui: &mut egui::Ui, p: &mut PlateView, ticks: &mut BTreeMap<String, bool>, plate_no: u32) {
+    // The mistake that must be impossible to miss.
+    let danger: Vec<&Check> = p.checks.iter().filter(|c| c.status == Status::Missing).collect();
+    for c in &danger {
+        egui::Frame::none().fill(Color32::from_rgb(120, 20, 20)).inner_margin(14.0).rounding(6.0).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(format!("{}: {}", c.title.to_uppercase(), c.headline)).size(26.0).strong().color(Color32::WHITE));
+            if let Some(e) = c.evidence.first() {
+                ui.label(RichText::new(e).color(Color32::WHITE));
+            }
+        });
+        ui.add_space(6.0);
+    }
+
+    section(ui, "Checklist");
+    let done = p.checks.iter().filter(|c| *ticks.get(&format!("{plate_no}:{}", c.key)).unwrap_or(&false)).count();
+    ui.label(RichText::new(format!("{done} of {} ticked. You can close the window at any time.", p.checks.len())).weak());
+    for c in &p.checks {
+        let col = status_colour(c.status);
+        let key = format!("{plate_no}:{}", c.key);
+        egui::Frame::group(ui.style()).stroke(egui::Stroke::new(1.5_f32, col)).inner_margin(10.0).rounding(6.0).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let t = ticks.entry(key.clone()).or_insert(false);
+                ui.checkbox(t, "");
+                ui.label(RichText::new(c.title).size(17.0).strong());
+                egui::Frame::none().fill(col).inner_margin(egui::Margin::symmetric(8.0, 2.0)).rounding(4.0).show(ui, |ui| {
+                    ui.label(RichText::new(c.status.label()).strong().color(Color32::BLACK).small());
+                });
+                ui.label(RichText::new(&c.headline).strong().color(if c.status == Status::Fine { ui.visuals().text_color() } else { col }));
+            });
+            ui.indent(c.key, |ui| {
+                for e in &c.evidence {
+                    ui.add(egui::Label::new(RichText::new(e).small()).wrap().selectable(true));
+                }
+            });
+        });
+    }
+    let unmapped: Vec<&str> = p.a.features.iter().filter(|f| !f.mapped).map(|f| f.name.as_str()).collect();
+    if !unmapped.is_empty() {
+        ui.colored_label(AMBER, format!("Extrusion types not in mapping.toml (counted as model): {}", unmapped.join(", ")));
+    }
+
+    section(ui, "Cooling and temperature timeline");
+    p.timeline.ui(ui, &p.a);
+
+    section(ui, &format!("Filament changes ({})", p.a.changes.len()));
+    changes_table(ui, &p.a);
+
+    section(ui, "Cooling, duct and temperature changes without a filament change");
+    ui.label(RichText::new("Everything the G-code changed on its own, grouped by output and by what was being printed. Open a group to see every single change.").weak());
+    other_changes_ui(ui, p);
+
+    section(ui, &format!("Unrecognised commands ({})", p.a.unknown.len()));
+    if p.a.unknown.is_empty() {
+        ui.label("None near fan, duct, temperature or filament changes.");
+    } else {
+        ui.label(RichText::new("Commands that are not in mapping.toml and sit inside a filament change or next to a fan, duct or temperature change. Add them to the [commands] table once you know what they do.").weak());
+        egui::Grid::new("unknown").striped(true).num_columns(5).spacing([18.0, 4.0]).show(ui, |ui| {
+            for h in ["Command", "Times", "First line", "Where", "Example"] {
+                ui.label(RichText::new(h).strong());
+            }
+            ui.end_row();
+            for u in &p.a.unknown {
+                ui.label(RichText::new(&u.cmd).monospace().color(AMBER));
+                ui.label(u.count.to_string());
+                ui.label(u.first_line.to_string());
+                ui.label(u.contexts.join("; "));
+                ui.label(RichText::new(&u.example).monospace().small());
+                ui.end_row();
+            }
+        });
+    }
+    ui.add_space(30.0);
+}
+
+fn changes_table(ui: &mut egui::Ui, a: &Analysis) {
+    if a.changes.is_empty() {
+        ui.label("No filament changes in this print.");
+        return;
+    }
+    for ((from, to), n) in a.pair_counts() {
+        ui.label(format!("{} -> {}: {} time(s)", a.filament_name(from), a.filament_name(to), n));
+    }
+    ui.label(RichText::new("\"Before\" is the state while the old filament was last printing, \"after\" the state when the new filament starts printing. Highlighted rows switch between support material and model material.").weak().small());
+    let hl = Color32::from_rgb(255, 214, 102);
+    egui::ScrollArea::horizontal().id_salt("changes_scroll").show(ui, |ui| {
+        egui::Grid::new("changes").striped(true).spacing([16.0, 5.0]).show(ui, |ui| {
+            let mut heads = vec!["#".to_string(), "Layer".into(), "Time".into(), "From".into(), "To".into(), "Was printing".into(), "Then printing".into()];
+            heads.extend(a.outputs.iter().map(|o| o.label.clone()));
+            for h in heads {
+                ui.label(RichText::new(h).strong().small());
+            }
+            ui.end_row();
+            for (i, c) in a.changes.iter().enumerate() {
+                let cross = c.crosses_support();
+                let txt = |s: String| if cross { RichText::new(s).color(hl).strong() } else { RichText::new(s) };
+                ui.label(txt(format!("{}{}", i + 1, if cross { " *" } else { "" })));
+                ui.label(txt(c.layer.to_string())).on_hover_text(format!("G-code line {}", c.line));
+                ui.label(txt(fmt_minutes(c.t)));
+                ui.label(txt(a.filament_name(c.from)));
+                ui.label(txt(a.filament_name(c.to)));
+                ui.label(txt(c.from_feature.clone()));
+                ui.label(txt(c.to_feature.clone()));
+                for (j, o) in a.outputs.iter().enumerate() {
+                    let (b, af) = (c.before[j], c.after[j]);
+                    let same = b == af || (b.is_nan() && af.is_nan());
+                    if same {
+                        ui.label(RichText::new(short(o, b)).weak());
+                    } else {
+                        ui.label(RichText::new(format!("{} -> {}", short(o, b), short(o, af))).strong().color(Color32::from_rgb(120, 200, 255)));
+                    }
+                }
+                ui.end_row();
+            }
+        });
+    });
+}
+
+fn short(o: &analysis::OutputDef, v: f32) -> String {
+    if o.kind == OutputKind::Duct {
+        let s = o.fmt(v);
+        s.split(' ').next().unwrap_or("").to_string()
+    } else {
+        o.fmt(v)
+    }
+}
+
+fn other_changes_ui(ui: &mut egui::Ui, p: &PlateView) {
+    let a = &p.a;
+    for (phase, title, open) in [(Phase::Print, "During the print", true), (Phase::Start, "Start G-code (before the first layer)", false), (Phase::End, "End G-code", false)] {
+        let groups: Vec<&TopGroup> = p.groups.iter().filter(|g| g.phase == phase).collect();
+        let total: usize = groups.iter().map(|g| g.total).sum();
+        egui::CollapsingHeader::new(RichText::new(format!("{title}: {total} change(s) in {} group(s)", groups.len())).strong())
+            .id_salt(("phase", title))
+            .default_open(open)
+            .show(ui, |ui| {
+                if groups.is_empty() {
+                    ui.label("None.");
+                }
+                for (gi, g) in groups.iter().enumerate() {
+                    let o = &a.outputs[g.out];
+                    let vals: Vec<f32> = g.subs.iter().flat_map(|s| [s.old, s.new]).filter(|v| !v.is_nan()).collect();
+                    let lo = vals.iter().cloned().fold(f32::NAN, f32::min);
+                    let hi = vals.iter().cloned().fold(f32::NAN, f32::max);
+                    let mut layers: Vec<u32> = g.subs.iter().flat_map(|s| s.layers.iter().copied()).collect();
+                    layers.sort_unstable();
+                    layers.dedup();
+                    let what = if g.feature.is_empty() { "no extrusion type".to_string() } else { format!("while printing {}", g.feature) };
+                    let mut head = format!("{}  |  {}  |  {} change(s) between {} and {}", o.label, what, g.total, short(o, lo), short(o, hi));
+                    if phase == Phase::Print {
+                        head.push_str(&format!("  |  layers {}", ranges(&layers)));
+                    }
+                    egui::CollapsingHeader::new(head).id_salt(("grp", title, gi)).show(ui, |ui| {
+                        for (si, s) in g.subs.iter().enumerate() {
+                            let mut line = format!("{} -> {}   x{}", short(o, s.old), short(o, s.new), s.events.len());
+                            if phase == Phase::Print {
+                                line.push_str(&format!("   layers {}", ranges(&s.layers)));
+                            }
+                            if !s.comment.is_empty() {
+                                line.push_str(&format!("   ; {}", s.comment));
+                            }
+                            egui::CollapsingHeader::new(line).id_salt(("sub", title, gi, si)).show(ui, |ui| {
+                                let row_h = ui.text_style_height(&egui::TextStyle::Small) + 3.0;
+                                egui::ScrollArea::vertical().id_salt(("ev", title, gi, si)).max_height(220.0).show_rows(ui, row_h, s.events.len(), |ui, range| {
+                                    for i in range {
+                                        let e = &a.events[s.events[i]];
+                                        let layer = if e.layer == analysis::END_LAYER { "end".to_string() } else { e.layer.to_string() };
+                                        ui.label(RichText::new(format!("layer {layer}   at {}   G-code line {}", fmt_minutes(e.t), e.line)).small().monospace());
+                                    }
+                                });
+                            });
+                        }
+                    });
+                }
+            });
+    }
+    let _ = trim_float;
+}

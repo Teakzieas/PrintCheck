@@ -1,0 +1,163 @@
+# PrintCheck command mapping.
+#
+# This file tells PrintCheck what the G-code in your sliced files means.
+# It was generated from two sliced files for a Bambu Lab X2D (Bambu Studio 02.09.02.65).
+# Edit it and drop the next file; no rebuild is needed.
+# Delete it to get the built-in defaults back.
+
+[markers]
+# Comment lines that structure the file. Matched as a prefix of the trimmed line.
+layer_change = "; CHANGE_LAYER"
+z_height = "; Z_HEIGHT:"
+feature = "; FEATURE:"
+object_start = "; start printing object, unique label id:"
+object_stop = "; stop printing object, unique label id:"
+print_start = "; MACHINE_START_GCODE_END"
+print_end = "; MACHINE_END_GCODE_START"
+# Comment that names the filament the print starts with, followed by its index.
+initial_filament = ";VT"
+# Commands that open and close a filament change block.
+change_begin = "M620"
+change_end = "M621"
+
+# ---- Fans -------------------------------------------------------------
+# command + index (the P parameter). "default = true" marks the fan that is
+# meant when the command has no P parameter. Speed is S, 0 to max_value.
+
+[[fan]]
+key = "part"
+label = "Part cooling fan"
+command = "M106"
+index = 1
+default = true
+max_value = 255
+
+[[fan]]
+key = "aux"
+label = "Auxiliary fan"
+command = "M106"
+index = 2
+max_value = 255
+
+[[fan]]
+key = "exhaust"
+label = "Chamber exhaust fan"
+command = "M106"
+index = 3
+max_value = 255
+
+[[fan]]
+key = "filter"
+label = "Filter / chamber fan (P10)"
+command = "M106"
+index = 10
+max_value = 255
+
+# ---- Ducting / vents --------------------------------------------------
+# A command whose parameter selects a state. Values not listed are shown as "state N".
+
+[[duct]]
+key = "duct"
+label = "Air duct / vent"
+command = "M145"
+param = "P"
+[duct.states]
+0 = "open (cooling mode)"
+1 = "closed (heating mode)"
+
+# ---- Nozzle temperature -------------------------------------------------
+[temperature]
+commands = ["M104", "M109"]
+# What the T parameter of these commands refers to:
+#   "physical_nozzle"  T is the physical nozzle (true for the X2D samples)
+#   "filament"         T is the filament index
+tool_param = "physical_nozzle"
+
+# ---- Extrusion types ----------------------------------------------------
+# "; FEATURE: <name>" to group. Groups: model, support, interface, brim, skirt, tower, custom.
+# A feature that is not listed is treated as model and reported in the window.
+[features]
+"Outer wall" = "model"
+"Inner wall" = "model"
+"Overhang wall" = "model"
+"Floating vertical shell" = "model"
+"Sparse infill" = "model"
+"Internal solid infill" = "model"
+"Gap infill" = "model"
+"Top surface" = "model"
+"Bottom surface" = "model"
+"Bridge" = "model"
+"Ironing" = "model"
+"Support" = "support"
+"Support transition" = "support"
+"Support interface" = "interface"
+"Brim" = "brim"
+"Skirt" = "skirt"
+"Prime tower" = "tower"
+"Custom" = "custom"
+
+# ---- Known commands -----------------------------------------------------
+# Any command that is NOT listed here and appears inside a filament change,
+# or within a few lines of a fan, duct or temperature change, is shown in the
+# "Unrecognised commands" section. Add a line here once you know what it does.
+[commands]
+G0 = "rapid move"
+G1 = "move / extrude"
+G2 = "arc move"
+G3 = "arc move"
+G4 = "dwell"
+G17 = "select XY plane"
+G21 = "millimetre units"
+G28 = "home"
+G29 = "bed levelling"
+"G29.1" = "clear z-trim"
+"G29.2" = "bed levelling data on/off"
+G90 = "absolute positioning"
+G91 = "relative positioning"
+G92 = "set position"
+"G150.3" = "move to purge chute"
+M17 = "motor current / enable"
+M18 = "motors off"
+M73 = "progress and time remaining"
+"M73.2" = "reset time magnitude"
+M82 = "absolute extrusion"
+M83 = "relative extrusion"
+M104 = "set nozzle temperature"
+M109 = "set nozzle temperature and wait"
+M106 = "set fan speed"
+M107 = "part fan off"
+M140 = "set bed temperature"
+M190 = "set bed temperature and wait"
+M141 = "set chamber temperature"
+M145 = "air duct mode"
+M201 = "acceleration limits"
+"M201.2" = "reset acceleration magnitude"
+M203 = "speed limits"
+M204 = "set acceleration"
+M205 = "jerk limits"
+M211 = "soft endstops"
+M220 = "feed rate percentage"
+M221 = "flow percentage"
+M400 = "wait for moves to finish"
+M500 = "save settings"
+M620 = "filament change: begin"
+M621 = "filament change: end"
+"M620.6" = "AMS air printing detection"
+"M620.22" = "runout auto purge"
+M622 = "conditional block start"
+"M622.1" = "conditional block default"
+M623 = "conditional block end"
+M624 = "object label start (skip mask)"
+M625 = "object label end"
+M960 = "lights / laser"
+M975 = "input shaping"
+M981 = "spaghetti detector"
+"M982.2" = "noise reduction"
+"M983.4" = "deformation compensation"
+M991 = "layer change notification"
+M993 = "nozzle camera detection"
+M1002 = "flags and status"
+M1004 = "external shutter (timelapse)"
+M1006 = "sound"
+"M1015.3" = "clog detection"
+"M1015.4" = "air printing detection"

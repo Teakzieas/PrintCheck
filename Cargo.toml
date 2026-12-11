@@ -1,0 +1,36 @@
+[package]
+name = "printcheck"
+version = "0.1.0"
+edition = "2021"
+description = "Pre-flight checker for sliced Bambu Studio prints"
+
+[lib]
+name = "printcheck"
+path = "src/lib.rs"
+
+[[bin]]
+name = "printcheck"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+notify = "6"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+eframe = { version = "0.29", default-features = false, features = ["glow", "default_fonts"] }
+egui_plot = "0.29"
+tray-icon = "0.19"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_Threading", "Win32_System_Console"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true
+
+[profile.dev]
+opt-level = 1
