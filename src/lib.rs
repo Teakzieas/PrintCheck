@@ -1,5 +1,7 @@
 pub mod analysis;
 pub mod chat;
+pub mod geomap;
+pub mod geometry;
 pub mod chat_ui;
 pub mod checks;
 pub mod install;

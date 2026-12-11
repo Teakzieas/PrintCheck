@@ -242,6 +242,87 @@ pub fn checks(a: &Analysis) -> Vec<Check> {
         (Status::Fine, format!("{} filament changes in total", a.changes.len()))
     };
     out.push(Check { key: "swaps", title: "Filament swaps", status, headline, evidence: ev });
+
+    // ---- Overhangs printed over nothing
+    let g = &a.geometry;
+    if !g.is_empty() {
+        let obj_name = |id: u32| -> String {
+            let name = a.objects.iter().find(|o| o.id == id).map(|o| o.name.clone()).unwrap_or_default();
+            object_label(a, id, &name)
+        };
+        let serious = g.serious();
+        let severe: Vec<_> = serious.iter().filter(|p| p.severe()).collect();
+        let total_unsupported: f64 = g.layers.iter().map(|l| l.unsupported_area).sum();
+        let overhang_wall: f64 = g.layers.iter().map(|l| l.overhang_wall_area).sum();
+        let mut ev = Vec::new();
+        ev.push(format!(
+            "Checked every layer against the one below it on a 1 mm grid. {} mm2 in total is printed with nothing within 1 mm underneath; {} patch(es) are big enough to matter (12 mm2 or more, reaching 3 mm or more from anything below).",
+            trim_float(total_unsupported, 0),
+            serious.len()
+        ));
+        for p in serious.iter().take(10) {
+            ev.push(format!(
+                "Layer {} (z {} mm): {} mm2 over nothing, reaching {} mm from the nearest thing underneath, at X {}-{} Y {}-{}, {}. {}",
+                p.layer,
+                trim_float(p.z, 2),
+                trim_float(p.area, 0),
+                trim_float(p.reach, 0),
+                trim_float(p.bbox[0], 0),
+                trim_float(p.bbox[2], 0),
+                trim_float(p.bbox[1], 0),
+                trim_float(p.bbox[3], 0),
+                obj_name(p.object),
+                if p.mostly_bridge() { "The slicer prints it as a bridge." } else { "The slicer does NOT treat it as a bridge." }
+            ));
+        }
+        if serious.len() > 10 {
+            ev.push(format!("... and {} more. All of them are on the map below.", serious.len() - 10));
+        }
+        ev.push(format!("Walls the slicer itself marked as overhang: {} mm2 across {} layer(s).", trim_float(overhang_wall, 0), g.layers.iter().filter(|l| l.overhang_wall_area > 0.0).count()));
+        ev.push("A bridge that is held at both ends can print fine without support. Sloped overhangs that still rest partly on the layer below are not flagged here.".to_string());
+        let no_supports = sup_mm + int_mm <= 0.0;
+        let (status, headline) = if !severe.is_empty() && no_supports {
+            (Status::Missing, format!("{} LARGE AREA(S) PRINTED OVER NOTHING AND THERE ARE NO SUPPORTS", severe.len()))
+        } else if !severe.is_empty() {
+            (Status::Look, format!("{} large area(s) are printed over nothing, with no support under them", severe.len()))
+        } else if !serious.is_empty() {
+            (Status::Look, format!("{} area(s) are printed over nothing; check they are bridges you expect", serious.len()))
+        } else {
+            (Status::Fine, "Nothing sizeable is printed over thin air".to_string())
+        };
+        out.push(Check { key: "overhangs", title: "Overhangs without support", status, headline, evidence: ev });
+
+        // ---- Bed contact
+        let mut ev = Vec::new();
+        let risky: Vec<_> = g.contacts.iter().filter(|c| c.risky()).collect();
+        for c in &g.contacts {
+            let brim = a.brims.iter().any(|b| b.object == c.object);
+            ev.push(format!(
+                "{}{}: touches the bed with {} mm2, footprint about {} x {} mm, {} mm tall, height is {}x the narrowest footprint width. {}{}",
+                if c.risky() { "RISK - " } else { "" },
+                obj_name(c.object),
+                trim_float(c.area, 0),
+                trim_float(c.width, 1),
+                trim_float(c.length, 1),
+                trim_float(c.height, 1),
+                trim_float(c.slenderness(), 1),
+                if brim { "Has a labelled brim." } else { "No labelled brim." },
+                if c.support_area > 0.0 { format!(" Its supports add {} mm2 on the bed.", trim_float(c.support_area, 0)) } else { String::new() }
+            ));
+        }
+        if g.contacts.is_empty() {
+            ev.push("The G-code does not label objects, so bed contact cannot be worked out per object.".to_string());
+        }
+        ev.push("Flagged when an object is at least 15 mm tall and more than 5 times taller than its footprint is wide, or stands on less than 60 mm2 while being 25 mm or taller.".to_string());
+        let (status, headline) = if risky.iter().any(|c| c.very_risky()) {
+            (Status::Look, format!("{} object(s) are tall and stand on a very narrow footprint", risky.len()))
+        } else if !risky.is_empty() {
+            (Status::Look, format!("{} object(s) are tall for the area they stand on", risky.len()))
+        } else {
+            (Status::Fine, "Every object has a reasonable footprint for its height".to_string())
+        };
+        out.push(Check { key: "contact", title: "Bed contact", status, headline, evidence: ev });
+    }
     out
 }
 

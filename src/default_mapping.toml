@@ -96,6 +96,14 @@ tool_param = "physical_nozzle"
 "Prime tower" = "tower"
 "Custom" = "custom"
 
+# ---- Overhang map --------------------------------------------------------
+# Extrusion types used to work out what is printed over thin air.
+# outer_wall loops are filled to get the solid area of each layer.
+[geometry]
+outer_wall = ["Outer wall"]
+overhang_wall = ["Overhang wall"]
+bridge = ["Bridge"]
+
 # ---- Known commands -----------------------------------------------------
 # Any command that is NOT listed here and appears inside a filament change,
 # or within a few lines of a fan, duct or temperature change, is shown in the

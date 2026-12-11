@@ -60,6 +60,21 @@ fn default_tool_param() -> String {
     "physical_nozzle".into()
 }
 
+/// Which extrusion types matter for the overhang map.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct GeometryDef {
+    pub outer_wall: Vec<String>,
+    pub overhang_wall: Vec<String>,
+    pub bridge: Vec<String>,
+}
+
+impl Default for GeometryDef {
+    fn default() -> Self {
+        GeometryDef { outer_wall: vec!["Outer wall".into()], overhang_wall: vec!["Overhang wall".into()], bridge: vec!["Bridge".into()] }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct Mapping {
     pub markers: Markers,
@@ -72,6 +87,8 @@ pub struct Mapping {
     pub features: BTreeMap<String, String>,
     #[serde(default)]
     pub commands: BTreeMap<String, String>,
+    #[serde(default)]
+    pub geometry: GeometryDef,
 }
 
 impl Mapping {

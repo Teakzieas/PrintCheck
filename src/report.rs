@@ -158,6 +158,32 @@ pub fn write_plate(dir: &Path, a: &Analysis) -> Result<Vec<String>> {
     w.flush()?;
     files.push(name);
 
+    // overhangs
+    if !a.geometry.is_empty() {
+        let name = format!("plate_{p}_overhangs.csv");
+        let mut w = BufWriter::new(std::fs::File::create(dir.join(&name))?);
+        writeln!(w, "layer,z_mm,area_mm2,reach_mm,x_min,x_max,y_min,y_max,object_id,bridge_share,serious")?;
+        for pt in &a.geometry.patches {
+            writeln!(
+                w,
+                "{},{},{},{},{},{},{},{},{},{},{}",
+                pt.layer,
+                trim_float(pt.z, 2),
+                trim_float(pt.area, 0),
+                trim_float(pt.reach, 0),
+                trim_float(pt.bbox[0], 0),
+                trim_float(pt.bbox[2], 0),
+                trim_float(pt.bbox[1], 0),
+                trim_float(pt.bbox[3], 0),
+                pt.object,
+                trim_float(pt.bridge_share, 2),
+                if pt.serious() { "yes" } else { "no" }
+            )?;
+        }
+        w.flush()?;
+        files.push(name);
+    }
+
     // summary
     let name = format!("plate_{p}_summary.md");
     std::fs::write(dir.join(&name), summary(a))?;
@@ -271,6 +297,7 @@ pub fn summary(a: &Analysis) -> String {
     let _ = writeln!(s, "- `plate_{p}_layers.csv`: one row per layer. Min, max, start and end value of every output, active filaments, extrusion per group.");
     let _ = writeln!(s, "- `plate_{p}_events.csv`: every single change of a fan, the duct or a nozzle temperature, with the G-code line number.");
     let _ = writeln!(s, "- `plate_{p}_filament_changes.csv`: one row per filament change with before and after values.");
+    let _ = writeln!(s, "- `plate_{p}_overhangs.csv`: every patch of model printed with nothing underneath it (layer, area, how far it reaches from anything below, position).");
     let _ = writeln!(s, "- `plate_{p}_settings.txt`: all slicer settings from the file.");
     let _ = writeln!(s, "- `plate_{p}.gcode`: the raw G-code. Only present while the PrintCheck window for this print is open. It is large: search it for specific lines, do not read it whole.");
     let _ = writeln!(s, "\nFan values are percent of full speed. Outputs: {}.", a.outputs.iter().map(|o| format!("`{}` = {}", o.key, o.label)).collect::<Vec<_>>().join(", "));

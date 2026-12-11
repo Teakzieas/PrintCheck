@@ -6,7 +6,7 @@ use crate::checks::{self, ChangeGroup, Check, Status};
 use crate::mapping::Mapping;
 use crate::paths::{self, Settings};
 use crate::report::{self, fmt_minutes};
-use crate::{job, source, timeline, winutil};
+use crate::{geomap, job, source, timeline, winutil};
 use anyhow::Result;
 use eframe::egui::{self, Color32, RichText};
 use std::collections::BTreeMap;
@@ -31,6 +31,7 @@ pub struct PlateView {
     pub checks: Vec<Check>,
     pub groups: Vec<TopGroup>,
     pub timeline: timeline::Timeline,
+    pub map: geomap::GeoMap,
 }
 
 impl PlateView {
@@ -47,7 +48,8 @@ impl PlateView {
             }
         }
         let timeline = timeline::Timeline::new(&a);
-        PlateView { a, checks, groups, timeline }
+        let map = geomap::GeoMap::new(&a);
+        PlateView { a, checks, groups, timeline, map }
     }
 }
 
@@ -296,6 +298,15 @@ impl eframe::App for App {
                 let mapping_error = self.mapping_error.clone();
                 if let Some(p) = self.plates.get_mut(current) {
                     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                        // Page Up / Page Down / Home scroll the page.
+                        let page = ui.clip_rect().height() * 0.85;
+                        let (down, up) = ui.input(|i| (i.key_pressed(egui::Key::PageDown), i.key_pressed(egui::Key::PageUp)));
+                        if down {
+                            ui.scroll_with_delta(egui::vec2(0.0, -page));
+                        }
+                        if up {
+                            ui.scroll_with_delta(egui::vec2(0.0, page));
+                        }
                         if let Some(e) = &mapping_error {
                             ui.colored_label(AMBER, format!("mapping.toml could not be read, the built-in mapping is used instead: {e}"));
                         }
@@ -372,6 +383,10 @@ fn plate_ui(ui: &mut egui::Ui, p: &mut PlateView, ticks: &mut BTreeMap<String, b
     if !unmapped.is_empty() {
         ui.colored_label(AMBER, format!("Extrusion types not in mapping.toml (counted as model): {}", unmapped.join(", ")));
     }
+
+    section(ui, "Supports and overhangs map");
+    ui.label(RichText::new("Looking down on the plate. Red is model printed with nothing underneath it in the layer below: if that is not a short bridge, a support is missing there.").weak());
+    p.map.ui(ui, &p.a);
 
     section(ui, "Cooling and temperature timeline");
     p.timeline.ui(ui, &p.a);

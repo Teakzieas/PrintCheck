@@ -1,5 +1,5 @@
 //! Makes a small copy of a G-code file for the parser tests: every command and
-//! comment is kept, but of each uninterrupted run of moves only the first few
+//! comment is kept, but of each uninterrupted run of XY moves only the first few
 //! lines survive. Layers, features, fans, temperatures and filament changes
 //! stay exactly as they were; only the amount of extruded material shrinks.
 
@@ -21,11 +21,17 @@ pub fn trim_file(input: &Path, output: &Path, keep: usize) -> std::io::Result<(u
             &line[s..]
         };
         let is_move = t.len() > 2 && t[0] == b'G' && (b'0'..=b'3').contains(&t[1]) && t[2] == b' ';
-        if is_move {
+        // Moves without X/Y (retract, unretract, Z hops, feed rate) and retracting
+        // moves are always kept, so the extrusion bookkeeping stays balanced.
+        let has_xy = t.iter().any(|c| *c == b'X' || *c == b'Y');
+        let retract = t.windows(2).any(|w| w == b"E-");
+        if is_move && has_xy && !retract {
             run += 1;
             if run > keep {
                 continue;
             }
+        } else if is_move {
+            // kept, and does not end the run
         } else if !t.is_empty() {
             run = 0;
         } else {

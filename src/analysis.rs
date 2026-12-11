@@ -1,6 +1,7 @@
 //! Streaming G-code analysis. Reads the file once, line by line, and never
 //! holds more than one line of it in memory.
 
+use crate::geometry::{self, GeoBuilder, Geometry, Kind};
 use crate::mapping::Mapping;
 use anyhow::Result;
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -157,16 +158,19 @@ pub struct FilamentChange {
     pub to_group: Option<Group>,
     pub from_feature: String,
     pub to_feature: String,
+    /// Set when one of the two filaments is only ever used for supports.
+    pub material_switch: bool,
     naive: f64,
 }
 
 impl FilamentChange {
     /// True when the print goes from support material to model material or back.
     pub fn crosses_support(&self) -> bool {
-        match (self.from_group, self.to_group) {
-            (Some(a), Some(b)) => a.is_support() != b.is_support(),
-            _ => false,
-        }
+        self.material_switch
+            || match (self.from_group, self.to_group) {
+                (Some(a), Some(b)) => a.is_support() != b.is_support(),
+                _ => false,
+            }
     }
 }
 
@@ -196,6 +200,7 @@ pub struct FeatureStat {
     pub name: String,
     pub group: Group,
     pub mapped: bool,
+    pub kind: Kind,
     pub mm_by_filament: BTreeMap<u32, f64>,
     pub layers: Vec<u32>,
     pub count: u64,
@@ -269,6 +274,7 @@ pub struct Analysis {
     pub brims: Vec<BrimRegion>,
     pub first_filament: Option<u32>,
     pub has_object_labels: bool,
+    pub geometry: Geometry,
 }
 
 impl Analysis {
@@ -422,6 +428,7 @@ struct Parser<'a> {
     near_until: u64,
     unknown: BTreeMap<String, UnknownCmd>,
     brim: HashMap<u32, BrimRegion>,
+    geo: Option<GeoBuilder>,
 }
 
 const NEAR_LINES: u64 = 8;
@@ -503,6 +510,7 @@ impl<'a> Parser<'a> {
                 brims: Vec::new(),
                 first_filament: None,
                 has_object_labels: false,
+                geometry: Geometry::default(),
             },
             fan_by_cmd,
             fan_default,
@@ -546,6 +554,7 @@ impl<'a> Parser<'a> {
             near_until: 0,
             unknown: BTreeMap::new(),
             brim: HashMap::new(),
+            geo: None,
         }
     }
 
@@ -622,10 +631,28 @@ impl<'a> Parser<'a> {
                 None => {
                     let mapped = self.map.features.get(&name).and_then(|g| Group::parse(g));
                     let i = self.a.features.len();
+                    let group = mapped.unwrap_or(Group::Model);
+                    let g = &self.map.geometry;
+                    let kind = if g.outer_wall.contains(&name) {
+                        Kind::OuterWall
+                    } else if g.overhang_wall.contains(&name) {
+                        Kind::OverhangWall
+                    } else if g.bridge.contains(&name) {
+                        Kind::Bridge
+                    } else {
+                        match group {
+                            Group::Model => Kind::Model,
+                            Group::Support => Kind::Support,
+                            Group::Interface => Kind::Interface,
+                            Group::Brim => Kind::Brim,
+                            _ => Kind::Ignore,
+                        }
+                    };
                     self.a.features.push(FeatureStat {
                         name: name.clone(),
-                        group: mapped.unwrap_or(Group::Model),
+                        group,
                         mapped: mapped.is_some(),
+                        kind,
                         mm_by_filament: BTreeMap::new(),
                         layers: Vec::new(),
                         count: 0,
@@ -692,6 +719,11 @@ impl<'a> Parser<'a> {
 
     fn close_layer(&mut self) {
         if let Some(mut l) = self.layer_open.take() {
+            if let Some(g) = self.geo.as_mut() {
+                if l.layer != END_LAYER {
+                    g.end_layer(l.layer, l.z);
+                }
+            }
             l.min = self.lmin.clone();
             l.max = self.lmax.clone();
             l.start = self.lstart.clone();
@@ -979,6 +1011,7 @@ impl<'a> Parser<'a> {
             to_group: None,
             from_feature: self.last_print_feature.clone(),
             to_feature: String::new(),
+            material_switch: false,
             naive: self.naive,
         });
         for i in self.since_print.drain(..) {
@@ -992,6 +1025,8 @@ impl<'a> Parser<'a> {
     fn motion(&mut self, l: &[u8]) {
         let (mut nx, mut ny, mut nz) = (self.x, self.y, self.z);
         let mut e: Option<f64> = None;
+        let (mut ai, mut aj) = (0.0f64, 0.0f64);
+        let code = l[1];
         let mut i = 2;
         let n = l.len();
         while i < n {
@@ -1009,7 +1044,7 @@ impl<'a> Parser<'a> {
             while i < n && !l[i].is_ascii_whitespace() && l[i] != b';' {
                 i += 1;
             }
-            if !matches!(letter, b'X' | b'Y' | b'Z' | b'E' | b'F') {
+            if !matches!(letter, b'X' | b'Y' | b'Z' | b'E' | b'F' | b'I' | b'J') {
                 continue;
             }
             let v = match std::str::from_utf8(&l[st..i]).ok().and_then(|s| s.parse::<f64>().ok()) {
@@ -1022,10 +1057,14 @@ impl<'a> Parser<'a> {
                 b'Z' => nz = v,
                 b'E' => e = Some(v),
                 b'F' => self.feed = v,
+                b'I' => ai = v,
+                b'J' => aj = v,
                 _ => {}
             }
         }
         let dist = ((nx - self.x).powi(2) + (ny - self.y).powi(2) + (nz - self.z).powi(2)).sqrt();
+        let (x0, y0) = (self.x, self.y);
+        let moved_xy = nx != x0 || ny != y0;
         self.x = nx;
         self.y = ny;
         self.z = nz;
@@ -1041,6 +1080,9 @@ impl<'a> Parser<'a> {
         if self.feed > 0.0 {
             let len = if dist > 0.0 { dist } else { de.abs() };
             self.naive += len / (self.feed / 60.0);
+        }
+        if moved_xy && self.phase == Phase::Print && self.layer >= 1 {
+            self.geometry_move(code, x0, y0, nx, ny, ai, aj, de);
         }
         if de < 0.0 {
             self.retract_debt -= de;
@@ -1059,6 +1101,48 @@ impl<'a> Parser<'a> {
             return;
         }
         self.extrude(net, dist > 0.0);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn geometry_move(&mut self, code: u8, x0: f64, y0: f64, x1: f64, y1: f64, i: f64, j: f64, de: f64) {
+        if self.geo.is_none() {
+            // Bed size from "printable_area = 0x0,256x0,256x256,0x256".
+            let (mut bw, mut bh) = (256.0f64, 256.0f64);
+            let area = self.a.cfg("printable_area").to_string();
+            let pts: Vec<(f64, f64)> = area.split(',').filter_map(|p| p.trim().split_once('x')).filter_map(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?))).collect();
+            if !pts.is_empty() {
+                bw = pts.iter().map(|p| p.0).fold(0.0, f64::max).max(64.0);
+                bh = pts.iter().map(|p| p.1).fold(0.0, f64::max).max(64.0);
+            }
+            let mut g = GeoBuilder::new(bw, bh);
+            let first = self.a.cfg("initial_layer_print_height").parse::<f64>().unwrap_or(0.2);
+            let dia = split_list(self.a.header.get("filament_diameter").map(|s| s.as_str()).unwrap_or("")).first().and_then(|s| s.parse::<f64>().ok()).unwrap_or(1.75);
+            g.set_first_layer(first, dia);
+            self.geo = Some(g);
+        }
+        let kind = match self.feature {
+            Some(f) => self.a.features[f].kind,
+            None => Kind::Ignore,
+        };
+        let (object, layer) = (self.object, self.layer);
+        let z = self.layer_open.as_ref().map(|l| l.z).unwrap_or(self.z);
+        let g = self.geo.as_mut().unwrap();
+        if de <= 0.0 {
+            g.travel();
+            return;
+        }
+        if code == b'2' || code == b'3' {
+            let pts = geometry::arc_points(x0, y0, x1, y1, i, j, code == b'2');
+            let n = pts.len().max(1) as f64;
+            let (mut px, mut py) = (x0, y0);
+            for (qx, qy) in pts {
+                g.extrude(kind, object, layer, z, px, py, qx, qy, de / n);
+                px = qx;
+                py = qy;
+            }
+        } else {
+            g.extrude(kind, object, layer, z, x0, y0, x1, y1, de);
+        }
     }
 
     fn extrude(&mut self, mm: f64, moving: bool) {
@@ -1249,6 +1333,12 @@ impl<'a> Parser<'a> {
             });
         }
         self.a.filaments = filaments;
+        // A filament that never prints model is support material.
+        let support_only = |a: &Analysis, f: u32| a.filament(f).map(|fi| fi.mm_by_group[Group::Model.idx()] <= 0.0 && (fi.mm_by_group[Group::Support.idx()] + fi.mm_by_group[Group::Interface.idx()]) > 0.0).unwrap_or(false);
+        let flags: Vec<bool> = self.a.changes.iter().map(|c| support_only(&self.a, c.from) != support_only(&self.a, c.to)).collect();
+        for (c, f) in self.a.changes.iter_mut().zip(flags) {
+            c.material_switch = f;
+        }
 
         // Nozzle labels that say which filament they carry.
         for (nozzle, out) in &self.temp_by_nozzle {
@@ -1267,6 +1357,9 @@ impl<'a> Parser<'a> {
         brims.sort_by_key(|b| b.object);
         self.a.brims = brims;
 
+        if let Some(g) = self.geo.take() {
+            self.a.geometry = g.finish();
+        }
         self.a.printer = self.a.cfg("printer_model").to_string();
         self.a.line_count = self.line;
         let mut unknown: Vec<UnknownCmd> = self.unknown.into_values().collect();

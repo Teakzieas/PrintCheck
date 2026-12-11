@@ -7,7 +7,7 @@
 use crate::analysis::{Analysis, OutputKind, Phase, END_LAYER};
 use crate::report::fmt_minutes;
 use eframe::egui::{self, Color32, RichText, Stroke};
-use egui_plot::{AxisHints, GridMark, HPlacement, Legend, Line, LineStyle, Plot, PlotPoint, PlotPoints, Polygon, Text, VLine};
+use egui_plot::{AxisHints, GridMark, HPlacement, Line, LineStyle, Plot, PlotPoint, PlotPoints, Polygon, Text, VLine};
 
 /// Nozzle temperatures are drawn on the same 0-100 scale as the fans: 100 = 300 C.
 const TEMP_SCALE: f64 = 3.0;
@@ -58,6 +58,7 @@ pub struct Timeline {
     reset: bool,
     n_layers: u32,
     total_min: f64,
+    shown: Vec<bool>,
 }
 
 impl Timeline {
@@ -109,7 +110,8 @@ impl Timeline {
             }
             duct_segs.push((oi, segs));
         }
-        Timeline { mode: XMode::Layer, by_output, filament_segs, duct_segs, reset: true, n_layers, total_min }
+        let shown = vec![true; a.outputs.len()];
+        Timeline { mode: XMode::Layer, by_output, filament_segs, duct_segs, reset: true, n_layers, total_min, shown }
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, a: &Analysis) {
@@ -137,6 +139,20 @@ impl Timeline {
                 .weak()
                 .small(),
         );
+
+        // Our own legend: tick boxes above the chart, so nothing covers the lines.
+        ui.horizontal_wrapped(|ui| {
+            for (oi, o) in a.outputs.iter().enumerate() {
+                if o.kind == OutputKind::Duct {
+                    continue;
+                }
+                let col = output_colour(a, oi);
+                let (rect, _) = ui.allocate_exact_size(egui::vec2(14.0, 4.0), egui::Sense::hover());
+                ui.painter().rect_filled(rect, 1.0, col);
+                ui.checkbox(&mut self.shown[oi], RichText::new(&o.label).small());
+            }
+            ui.label(RichText::new("| strips under the chart: active filament, duct state | dashed lines: filament changes (yellow = support/model switch)").weak().small());
+        });
 
         let m = if self.mode == XMode::Layer { 0 } else { 1 };
         let layers: Vec<&crate::analysis::LayerStat> = a.print_layers().collect();
@@ -182,7 +198,6 @@ impl Timeline {
         let x_label = if m == 0 { "Layer" } else { "Print time" };
         let mut plot = Plot::new("timeline")
             .height(430.0)
-            .legend(Legend::default())
             .allow_scroll(false)
             .allow_zoom([true, false])
             .allow_drag([true, false])
@@ -251,7 +266,7 @@ impl Timeline {
             }
 
             for (oi, o) in a.outputs.iter().enumerate() {
-                if o.kind == OutputKind::Duct {
+                if o.kind == OutputKind::Duct || !self.shown[oi] {
                     continue;
                 }
                 let scale = if o.kind == OutputKind::Temp { 1.0 / TEMP_SCALE } else { 1.0 };
