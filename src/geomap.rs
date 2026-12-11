@@ -36,6 +36,25 @@ impl GeoMap {
         GeoMap { layer, whole: true, three_d: true, view: None, tex: None, tex_key: (0, false, false, 0), show_overhang: true, overhang_deg: 45 }
     }
 
+    /// Puts the view in the state a demo script asks for.
+    pub fn apply_pose(&mut self, pose: &crate::demo::Pose, g: &Geometry) {
+        self.three_d = pose.three_d;
+        self.whole = true;
+        self.show_overhang = pose.show_overhang;
+        self.overhang_deg = pose.overhang_deg;
+        if self.view.is_none() && !g.is_empty() {
+            self.view = Some(crate::view3d::View3d::new(g));
+        }
+        if let Some(v) = self.view.as_mut() {
+            v.yaw = pose.yaw;
+            v.pitch = pose.pitch;
+            v.zoom = pose.zoom;
+            v.pan = [0.0, 0.0];
+            let max = v.max_layer();
+            v.cut = ((max as f32 * pose.cut).round() as u32).clamp(1, max);
+        }
+    }
+
     fn render(&self, g: &Geometry) -> egui::ColorImage {
         let [x0, y0, x1, y1] = g.extent;
         let (w, h) = (x1 - x0 + 1, y1 - y0 + 1);

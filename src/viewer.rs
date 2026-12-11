@@ -76,6 +76,14 @@ pub struct App {
     chat: ChatPanel,
     chat_open: bool,
     focused: bool,
+    /// A scripted fly-through, and when it started (once the analysis is ready).
+    demo: Option<(crate::demo::Script, Option<std::time::Instant>)>,
+    /// Where each card starts on the page, measured on the previous frame.
+    offsets: [f32; 4],
+    /// When set, every frame of the fly-through is written to a video file.
+    recorder: Option<crate::demo::Recorder>,
+    demo_frame: u32,
+    shot_wait: u32,
 }
 
 fn load(dir: PathBuf, name: String) -> Result<Loaded, String> {
@@ -116,7 +124,8 @@ fn native_options(title: &str, size: [f32; 2], maximized: bool) -> eframe::Nativ
 }
 
 /// Opens the window for one working folder and blocks until it is closed.
-pub fn run_view(dir: PathBuf) -> Result<()> {
+pub fn run_view(dir: PathBuf, demo: Option<crate::demo::Script>, record: Option<PathBuf>) -> Result<()> {
+    let recording = record.is_some();
     let settings = Settings::load();
     let lock = job::hold_lock(&dir);
     let meta = job::load_meta(&dir);
@@ -135,11 +144,16 @@ pub fn run_view(dir: PathBuf) -> Result<()> {
         chat,
         chat_open: false,
         focused: false,
+        demo: demo.map(|s| (s, None)),
+        offsets: [0.0; 4],
+        recorder: record.map(crate::demo::Recorder::new),
+        demo_frame: 0,
+        shot_wait: 0,
     };
     let name = meta.source_file.clone();
     let res = eframe::run_native(
         &title,
-        native_options(&title, [1400.0, 860.0], true),
+        native_options(&title, [1400.0, 860.0], !recording),
         Box::new(move |cc| {
             style(&cc.egui_ctx);
             let ctx = cc.egui_ctx.clone();
@@ -171,6 +185,11 @@ pub fn run_history() -> Result<()> {
         chat,
         chat_open: true,
         focused: false,
+        demo: None,
+        offsets: [0.0; 4],
+        recorder: None,
+        demo_frame: 0,
+        shot_wait: 0,
     };
     let title = "PrintCheck - chat history";
     eframe::run_native(
@@ -188,10 +207,39 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if !self.focused {
             self.focused = true;
-            if self.dir.is_some() {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+            if self.recorder.is_some() {
+                // Recording: a fixed 1920 x 1080 picture, without taking the screen or the focus.
+                let ppp = ctx.pixels_per_point();
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(1920.0 / ppp, 1080.0 / ppp)));
+                // Tucked into the bottom right corner with only a sliver showing, so it is out of the way
+                // and the mouse does not hover it. It stays on the same monitor so its scale does not change.
+                if let Some(m) = ctx.input(|i| i.viewport().monitor_size) {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(m.x - 40.0, m.y - 80.0)));
+                }
+            } else {
+                if self.dir.is_some() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+                }
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             }
-            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+        // Frames of the window's own picture arrive here while recording.
+        if let Some(rec) = self.recorder.as_mut() {
+            let shots: Vec<std::sync::Arc<egui::ColorImage>> = ctx.input(|i| {
+                i.raw
+                    .events
+                    .iter()
+                    .filter_map(|e| match e {
+                        egui::Event::Screenshot { image, .. } => Some(image.clone()),
+                        _ => None,
+                    })
+                    .collect()
+            });
+            for img in shots {
+                let bytes: Vec<u8> = img.pixels.iter().flat_map(|p| p.to_srgba_unmultiplied()).collect();
+                rec.push(img.size, &bytes);
+                self.shot_wait = 0;
+            }
         }
         if let State::Loading(rx) = &self.state {
             if let Ok(res) = rx.try_recv() {
@@ -295,8 +343,54 @@ impl eframe::App for App {
                 let plate_no = self.plates.get(current).map(|p| p.a.meta.plate).unwrap_or(1);
                 let ticks = &mut self.meta.ticks;
                 let mapping_error = self.mapping_error.clone();
+                let offsets = &mut self.offsets;
+                // The scripted fly-through, if one was asked for.
+                let mut scroll_to: Option<f32> = None;
+                if let (Some((script, started)), Some(p)) = (self.demo.as_mut(), self.plates.get_mut(current)) {
+                    // While recording, time advances exactly one frame per picture, so the motion is even.
+                    let t = if let Some(rec) = self.recorder.as_ref() {
+                        started.get_or_insert_with(std::time::Instant::now);
+                        self.demo_frame += 1;
+                        // The clock is the number of pictures saved so far. A frame the system did not
+                        // paint is simply asked for again, so none is skipped and the motion stays even.
+                        rec.frames as f32 / crate::demo::FPS
+                    } else {
+                        started.get_or_insert_with(std::time::Instant::now).elapsed().as_secs_f32()
+                    };
+                    // Ask for one picture at a time: `shot_wait` counts the updates since the last request,
+                    // and is reset when the picture arrives. A request that got lost is repeated.
+                    if self.recorder.is_some() && self.demo_frame > 8 && (self.shot_wait == 0 || self.shot_wait > 30) {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot);
+                        self.shot_wait = 1;
+                    } else if self.shot_wait > 0 {
+                        self.shot_wait += 1;
+                    }
+                    let pose = crate::demo::pose(*script, t);
+                    p.map.apply_pose(&pose, &p.a.geometry);
+                    p.timeline.set_time_axis(pose.time_axis);
+                    for (i, c) in p.checks.iter().enumerate() {
+                        ticks.insert(format!("{plate_no}:{}", c.key), i < pose.ticks);
+                    }
+                    let s = pose.section.clamp(0.0, 3.0);
+                    let (lo, hi) = (s.floor() as usize, (s.ceil() as usize).min(3));
+                    let y = offsets[lo] + (offsets[hi] - offsets[lo]) * (s - lo as f32);
+                    scroll_to = Some((y - 4.0).max(0.0));
+                    if pose.done {
+                        self.demo = None;
+                        if let Some(rec) = self.recorder.as_mut() {
+                            rec.finish();
+                            crate::paths::log(&format!("demo recording finished, {} frames", rec.frames));
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                    }
+                    ctx.request_repaint();
+                }
                 if let Some(p) = self.plates.get_mut(current) {
-                    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    let mut area = egui::ScrollArea::vertical().auto_shrink([false, false]);
+                    if let Some(y) = scroll_to {
+                        area = area.vertical_scroll_offset(y);
+                    }
+                    area.show(ui, |ui| {
                         // Page Up / Page Down / Home scroll the page.
                         let page = ui.clip_rect().height() * 0.85;
                         let (down, up) = ui.input(|i| (i.key_pressed(egui::Key::PageDown), i.key_pressed(egui::Key::PageUp)));
@@ -311,7 +405,7 @@ impl eframe::App for App {
                         }
                         let page_h = ui.clip_rect().height();
                         ui.set_width(ui.available_width() - 12.0);
-                        plate_ui(ui, p, ticks, plate_no, page_h);
+                        plate_ui(ui, p, ticks, plate_no, page_h, offsets);
                     });
                 }
             }
@@ -336,7 +430,8 @@ fn status_colour(s: Status) -> Color32 {
     }
 }
 
-fn plate_ui(ui: &mut egui::Ui, p: &mut PlateView, ticks: &mut BTreeMap<String, bool>, plate_no: u32, page_h: f32) {
+fn plate_ui(ui: &mut egui::Ui, p: &mut PlateView, ticks: &mut BTreeMap<String, bool>, plate_no: u32, page_h: f32, offsets: &mut [f32; 4]) {
+    let origin = ui.min_rect().top();
     // The mistake that must be impossible to miss stays above everything else.
     for c in p.checks.iter().filter(|c| c.status == Status::Missing) {
         egui::Frame::none().fill(Color32::from_rgb(128, 22, 22)).stroke(egui::Stroke::new(2.0_f32, RED)).inner_margin(16.0).rounding(12.0).show(ui, |ui| {
@@ -350,22 +445,26 @@ fn plate_ui(ui: &mut egui::Ui, p: &mut PlateView, ticks: &mut BTreeMap<String, b
     }
 
     // 1. The model.
+    offsets[0] = ui.cursor().top() - origin;
     theme::card(ui, "Model", "supports, brim, interface and anything printed over thin air", |ui| {
         let h = (page_h - 190.0).clamp(380.0, 900.0);
         p.map.ui(ui, &p.a, h);
     });
 
     // 2. Cooling.
+    offsets[1] = ui.cursor().top() - origin;
     theme::card(ui, "Cooling and temperature", "every fan, the air duct and both nozzles", |ui| {
         p.timeline.ui(ui, &p.a);
     });
 
     // 3. Filament changes.
+    offsets[2] = ui.cursor().top() - origin;
     theme::card(ui, &format!("Filament changes  ({})", p.a.changes.len()), "state while the old filament was last printing, and when the new one starts", |ui| {
         changes_table(ui, &p.a);
     });
 
     // 4. Checklist.
+    offsets[3] = ui.cursor().top() - origin;
     let done = p.checks.iter().filter(|c| *ticks.get(&format!("{plate_no}:{}", c.key)).unwrap_or(&false)).count();
     theme::card(ui, "Checklist", &format!("{done} of {} ticked. You can close the window at any time.", p.checks.len()), |ui| {
         for c in &p.checks {

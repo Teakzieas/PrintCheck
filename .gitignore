@@ -4,3 +4,10 @@
 /.claude
 /showcase/cases/
 /showcase/raw/
+/showcase/home/
+/showcase/chk/
+/showcase/out/
+/site/node_modules/
+/site/.wrangler/
+/site/
+/showcase/STATUS.md

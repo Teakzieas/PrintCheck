@@ -32,7 +32,13 @@ fn main() {
         "" => setup_ui::run(),
         "--watch" => watcher::run(),
         "--setup" => setup_ui::run(),
-        "--view" if args.len() >= 3 => viewer::run_view(PathBuf::from(&args[2])),
+        "--view" if args.len() >= 3 => {
+            // Optional: --demo [full|alert] plays a scripted fly-through.
+            let demo = args.iter().position(|a| a == "--demo").map(|i| printcheck::demo::Script::parse(args.get(i + 1).map(|s| s.as_str()).unwrap_or("full")));
+            // Optional: --record <file.mp4> writes the fly-through to a video file.
+            let record = args.iter().position(|a| a == "--record").and_then(|i| args.get(i + 1)).map(PathBuf::from);
+            viewer::run_view(PathBuf::from(&args[2]), demo, record)
+        }
         "--history" => viewer::run_history(),
         "--install" => install::install(),
         "--where" => {

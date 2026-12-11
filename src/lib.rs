@@ -6,6 +6,7 @@ pub mod icon;
 pub mod geometry;
 pub mod chat_ui;
 pub mod checks;
+pub mod demo;
 pub mod install;
 pub mod job;
 pub mod mapping;

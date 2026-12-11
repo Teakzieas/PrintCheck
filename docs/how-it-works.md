@@ -145,3 +145,6 @@ printcheck --trim in out       make a small test copy of a G-code file
 | `src/setup_ui.rs`, `install.rs`, `winutil.rs` | setup window, install and uninstall steps, Windows helpers |
 | `src/icon.rs`, `build.rs` | the logo, drawn in code, and embedding it in the executable |
 | `tests/parser.rs` | parser tests against the trimmed samples |
+| `src/cases.rs`, `tests/showcase.rs` | demonstration files with a known mistake, and tests that the checklist catches each one |
+| `src/demo.rs` | scripted fly-through of the window (`--view <dir> --demo [full\|alert] [--record out.mp4]`), used for the showcase video |
+| `showcase/` | scripts that record and cut the video |

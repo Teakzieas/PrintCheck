@@ -114,6 +114,15 @@ impl Timeline {
         Timeline { mode: XMode::Layer, by_output, filament_segs, duct_segs, reset: true, n_layers, total_min, shown }
     }
 
+    /// Switches the bottom axis between layer and print time.
+    pub fn set_time_axis(&mut self, on: bool) {
+        let want = if on { XMode::Time } else { XMode::Layer };
+        if self.mode != want {
+            self.mode = want;
+            self.reset = true;
+        }
+    }
+
     pub fn ui(&mut self, ui: &mut egui::Ui, a: &Analysis) {
         if self.n_layers == 0 {
             ui.label("No layers were found in this file.");

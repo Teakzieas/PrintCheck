@@ -9,7 +9,9 @@ and a window opens that shows what the G-code will really do: where the supports
 thin air, and what every fan, the vent and both nozzles do at each filament change. Close the window and the
 G-code is deleted, so the folder is always empty for the next print.
 
-![The PrintCheck window](docs/images/window.jpg)
+![PrintCheck in action](docs/images/showcase.gif)
+
+**Website and video: [printcheck.divyessh.my](https://printcheck.divyessh.my)**
 
 It was written for a Bambu Lab X2D (dual nozzle) with hand-tuned multi-material profiles, where one forgotten
 support, interface or fan setting ruins a long print. It reads plain G-code, so the mapping of commands to
@@ -88,6 +90,7 @@ deletes the whole `PrintCheck` folder, including saved chats and settings.
 - [How it works](docs/how-it-works.md): architecture, files, start at login, privacy.
 - [G-code notes](docs/gcode-notes.md): what the sample files showed about Bambu G-code.
 - [Changelog](CHANGELOG.md)
+- [Website](https://printcheck.divyessh.my): overview, video and the demonstration cases.
 
 ## Limits
 
