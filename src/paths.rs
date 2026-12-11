@@ -47,8 +47,9 @@ pub fn settings_file() -> PathBuf {
     config_dir().join("settings.toml")
 }
 
+/// The watch folder lives next to the program, so there is one place to pin.
 pub fn default_watch_folder() -> PathBuf {
-    home_dir().join("Desktop").join("PrintCheck Inbox")
+    app_home().join("Inbox")
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

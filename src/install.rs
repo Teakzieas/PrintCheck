@@ -29,6 +29,7 @@ pub fn install() -> Result<()> {
     println!("Start at login: {}", if auto { "on" } else { "could not be set" });
     println!("Uninstall:      {}", uninstall.display());
     println!("PrintCheck is running. Look for the teal tick icon in the system tray.");
+    println!("Tip: the tray menu has \"Copy watch folder path\" for pinning the folder in Explorer.");
     Ok(())
 }
 
@@ -37,37 +38,56 @@ pub fn uninstall() -> Result<()> {
     winutil::kill_other_instances();
     winutil::set_autostart(&paths::installed_exe(), false);
     let settings = Settings::load();
-    // The watch folder is only removed when it is empty.
-    let removed_watch = std::fs::remove_dir(&settings.watch_folder).is_ok();
     let home = paths::app_home();
-    let _ = std::fs::remove_dir_all(paths::work_dir());
-    let _ = std::fs::remove_dir_all(paths::config_dir());
-    let _ = std::fs::remove_file(paths::log_file());
-    // This program cannot delete itself while it runs: a hidden helper removes
-    // the folder a moment after it has exited.
+    let watch = settings.watch_folder.clone();
+    // A running program cannot delete its own file. A temporary copy of it
+    // does the removal as soon as this one has exited.
+    let helper = std::env::temp_dir().join(format!("printcheck-uninstall-{}.exe", std::process::id()));
+    std::fs::copy(std::env::current_exe()?, &helper).context("cannot prepare the uninstall helper")?;
+    let mut cmd = Command::new(&helper);
+    cmd.arg("--uninstall-finish").arg(&home).arg(&watch).current_dir(std::env::temp_dir());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        // The command line is handed to cmd exactly as written (cmd has its own quoting rules).
-        // The second rmdir has no /s: it only removes the watch folder if it is empty.
-        let script = format!("/c ping -n 3 127.0.0.1 >nul & rmdir /s /q \"{}\" & rmdir \"{}\"", home.display(), settings.watch_folder.display());
-        let mut cmd = Command::new("cmd");
-        cmd.raw_arg(script);
         cmd.creation_flags(0x0800_0000);
-        cmd.current_dir(std::env::temp_dir());
-        let _ = cmd.spawn();
     }
-    #[cfg(not(windows))]
-    {
-        let _ = std::fs::remove_dir_all(&home);
-    }
+    cmd.spawn().context("cannot start the uninstall helper")?;
     println!("Start at login: removed");
-    println!("Program folder: {} (removed)", home.display());
-    let has_files = std::fs::read_dir(&settings.watch_folder).map(|mut d| d.next().is_some()).unwrap_or(false);
-    if removed_watch || !has_files {
-        println!("Watch folder:   {} (removed)", settings.watch_folder.display());
-    } else {
-        println!("Watch folder:   {} (kept, it still has files in it)", settings.watch_folder.display());
+    println!("Program folder: {} (being removed)", home.display());
+    if !watch.starts_with(&home) {
+        println!("Watch folder:   {} (removed if it is empty)", watch.display());
+    }
+    Ok(())
+}
+
+/// Second half of the uninstall, run from a temporary copy of the program.
+pub fn uninstall_finish(home: &std::path::Path, watch: &std::path::Path) -> Result<()> {
+    // Only ever remove a folder that really is a PrintCheck install.
+    let looks_right = home.components().count() >= 3 && (home.join("bin").exists() || home.join("config").exists() || home.join("uninstall.cmd").exists());
+    if looks_right {
+        for _ in 0..60 {
+            let _ = std::fs::remove_dir_all(home);
+            if !home.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+    }
+    if !watch.starts_with(home) {
+        // Not recursive: only goes away when it is empty.
+        let _ = std::fs::remove_dir(watch);
+    }
+    // Remove this temporary copy a little later; nothing else depends on when that happens.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        if let Ok(me) = std::env::current_exe() {
+            let mut cmd = Command::new("cmd");
+            cmd.raw_arg(format!("/c ping -n 4 127.0.0.1 >nul & del /q \"{}\"", me.display()));
+            cmd.creation_flags(0x0800_0000);
+            cmd.current_dir(std::env::temp_dir());
+            let _ = cmd.spawn();
+        }
     }
     Ok(())
 }

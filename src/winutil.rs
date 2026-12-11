@@ -57,6 +57,25 @@ pub fn open_folder(path: &Path) {
     let _ = Command::new(prog).arg(path).spawn();
 }
 
+/// Puts text on the clipboard.
+pub fn copy_to_clipboard(text: &str) -> bool {
+    use std::io::Write;
+    if !cfg!(windows) {
+        return false;
+    }
+    let mut cmd = Command::new("clip");
+    cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
+    match hidden(&mut cmd).spawn() {
+        Ok(mut child) => {
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(text.as_bytes());
+            }
+            child.wait().map(|s| s.success()).unwrap_or(false)
+        }
+        Err(_) => false,
+    }
+}
+
 const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 const RUN_VALUE: &str = "PrintCheck";
 

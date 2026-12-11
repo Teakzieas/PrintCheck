@@ -76,6 +76,7 @@ pub fn run() -> Result<()> {
     // Tray icon and menu.
     let menu = Menu::new();
     let m_open = MenuItem::new("Open watch folder", true, None);
+    let m_copy = MenuItem::new("Copy watch folder path", true, None);
     let m_history = MenuItem::new("Chat history...", true, None);
     let m_config = MenuItem::new("Open settings folder", true, None);
     let m_pause = CheckMenuItem::new("Pause watching", true, false, None);
@@ -83,6 +84,7 @@ pub fn run() -> Result<()> {
     let m_quit = MenuItem::new("Quit PrintCheck", true, None);
     menu.append_items(&[
         &m_open,
+        &m_copy,
         &m_history,
         &m_config,
         &PredefinedMenuItem::separator(),
@@ -117,6 +119,8 @@ pub fn run() -> Result<()> {
         while let Ok(ev) = MenuEvent::receiver().try_recv() {
             if ev.id == m_open.id() {
                 winutil::open_folder(&watch);
+            } else if ev.id == m_copy.id() {
+                winutil::copy_to_clipboard(&watch.display().to_string());
             } else if ev.id == m_config.id() {
                 winutil::open_folder(&paths::config_dir());
             } else if ev.id == m_history.id() {
