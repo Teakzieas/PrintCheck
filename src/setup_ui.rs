@@ -29,6 +29,7 @@ struct SetupApp {
     confirm_uninstall: bool,
     phase: Phase,
     close_at: Option<Instant>,
+    frames: u32,
 }
 
 /// Opens the setup window and blocks until it is closed.
@@ -47,12 +48,10 @@ pub fn run() -> Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("PrintCheck Setup")
-            .with_inner_size([560.0, 520.0])
-            .with_resizable(false)
-            .with_maximize_button(false)
+            .with_inner_size([580.0, 600.0])
+            .with_min_inner_size([520.0, 480.0])
             .with_icon(icon)
             .with_active(true),
-        centered: true,
         ..Default::default()
     };
     eframe::run_native(
@@ -63,7 +62,7 @@ pub fn run() -> Result<()> {
             let rgba = winutil::icon_rgba(128);
             let image = egui::ColorImage::from_rgba_unmultiplied([128, 128], &rgba);
             let logo = cc.egui_ctx.load_texture("printcheck-logo", image, egui::TextureOptions::LINEAR);
-            Ok(Box::new(SetupApp { logo, opts, installed, confirm_uninstall: false, phase: Phase::Choose, close_at: None }))
+            Ok(Box::new(SetupApp { logo, opts, installed, confirm_uninstall: false, phase: Phase::Choose, close_at: None, frames: 0 }))
         }),
     )
     .map_err(|e| anyhow::anyhow!("window error: {e}"))
@@ -285,6 +284,12 @@ impl SetupApp {
 
 impl eframe::App for SetupApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Draw a few frames right after opening: a window that paints only once can stay blank
+        // until the first mouse move on some graphics drivers.
+        if self.frames < 20 {
+            self.frames += 1;
+            ctx.request_repaint_after(Duration::from_millis(60));
+        }
         // Pick up the result of the background work.
         if let Phase::Working(action, rx) = &self.phase {
             let action = *action;
