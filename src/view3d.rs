@@ -274,7 +274,8 @@ impl View3d {
         } else if resp.dragged_by(egui::PointerButton::Primary) {
             let d = resp.drag_delta();
             self.yaw += d.x * 0.01;
-            self.pitch = (self.pitch + d.y * 0.01).clamp(0.0, std::f32::consts::FRAC_PI_2);
+            // Same direction as Bambu Studio: dragging down tips the view towards the top.
+            self.pitch = (self.pitch - d.y * 0.01).clamp(0.0, std::f32::consts::PI * 0.92);
         }
         if resp.hovered() {
             // The wheel zooms here instead of scrolling the page, towards the pointer.
