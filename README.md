@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/images/logo.svg" width="120" alt="PrintCheck logo"></p>
+
 # PrintCheck
 
 A pre-flight checker for sliced Bambu Studio prints.
@@ -31,29 +33,31 @@ If the file has no support material at all, a red banner says so above everythin
 
 ## Install
 
-1. Download `printcheck.exe` from the [latest release](../../releases).
-2. Run it once with `--install`, for example from PowerShell in the download folder:
+1. Download `PrintCheck-Setup.exe` from the [latest release](../../releases).
+2. Double-click it and press **Install**.
 
-   ```powershell
-   .\printcheck.exe --install
-   ```
+<p align="center"><img src="docs/images/setup.png" width="420" alt="PrintCheck setup window"></p>
 
-That copies the program to `%LOCALAPPDATA%\PrintCheck`, creates the watch folder, registers it to start when
-you log in, and starts it. No administrator rights are needed. A teal tick appears in the system tray.
+The setup window installs for the current user only, without administrator rights. It:
 
-Windows may show a SmartScreen prompt the first time because the file is not code signed.
+- copies the program to `%LOCALAPPDATA%\PrintCheck`,
+- creates the watch folder `%LOCALAPPDATA%\PrintCheck\PrintCheck`, gives it the PrintCheck icon and pins it to
+  Quick access in Explorer,
+- adds PrintCheck to the Start menu and to Settings > Apps > Installed apps,
+- registers it to start when you log in, and starts it.
+
+Each of the three options (start at login, pin the folder, Start menu) can be unticked. Running the setup
+again updates an existing install. Windows may show a SmartScreen prompt the first time because the file is
+not code signed.
+
+From a terminal the same thing is `PrintCheck-Setup.exe --install`.
 
 ## Use
 
 1. Slice the plate in Bambu Studio.
-2. Click the arrow next to **Print plate**, choose **Export plate sliced file**, and save into the watch folder:
-
-   ```
-   %LOCALAPPDATA%\PrintCheck\Inbox
-   ```
-
-   Tray icon > **Copy watch folder path** puts the full path on the clipboard, so you can paste it into the
-   save dialog once and pin the folder to Quick access. **Export G-code** (a plain `.gcode` file) works too.
+2. Click the arrow next to **Print plate**, choose **Export plate sliced file**, and save into the
+   **PrintCheck** folder that is pinned under Quick access in the save dialog
+   (`%LOCALAPPDATA%\PrintCheck\PrintCheck`). **Export G-code** (a plain `.gcode` file) works too.
 3. The window opens within a couple of seconds. Look through it, tick the checks, close it.
 
 Dropping several files queues them: the next window opens when you close the current one.
@@ -62,24 +66,20 @@ Dropping several files queues them: the next window opens when you close the cur
 
 | Item | Does |
 |---|---|
-| Open watch folder | Opens the folder in Explorer |
-| Copy watch folder path | Copies the full path to the clipboard |
-| Chat history... | Opens saved chats so an old one can be continued |
-| Open settings folder | Opens the folder with `settings.toml` and `mapping.toml` |
+| Open watch folder | Opens the PrintCheck folder in Explorer |
 | Pause watching | Files stay in the folder until watching is resumed |
 | Start at login | Turns the start-up entry on or off |
 | Quit PrintCheck | Stops the background program |
 
+Starting PrintCheck from the Start menu while it is already running opens the watch folder.
+
 ## Uninstall
 
-Run `%LOCALAPPDATA%\PrintCheck\uninstall.cmd`, or:
+Settings > Apps > Installed apps > PrintCheck > Uninstall. Or run the setup again and press **Uninstall**,
+or run `%LOCALAPPDATA%\PrintCheck\uninstall.cmd`.
 
-```powershell
-& "$env:LOCALAPPDATA\PrintCheck\bin\printcheck.exe" --uninstall
-```
-
-This stops the program, removes the start-up entry and deletes the whole `PrintCheck` folder,
-including saved chats and settings.
+This stops the program, removes the start-up entry, the Start menu entry and the Quick access pin, and
+deletes the whole `PrintCheck` folder, including saved chats and settings.
 
 ## Documentation
 

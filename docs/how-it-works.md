@@ -1,11 +1,15 @@
 # How it works
 
-## Two modes, one program
+## One program, three roles
 
-`printcheck.exe` runs in one of two modes.
+`printcheck.exe` (published as `PrintCheck-Setup.exe`) decides what to be when it starts.
 
-**Watcher** (no arguments). A tray icon and a folder watcher. It does no analysis and uses about 12 MB of
-memory and no measurable CPU while idle. For each file that lands in the watch folder it:
+**Setup.** Started without arguments from anywhere other than its installed location, it opens the setup
+window: install, update or uninstall.
+
+**Watcher.** The installed copy, started without arguments (at login, from the Start menu, or by the setup).
+A tray icon and a folder watcher. It does no analysis and uses about 12 MB of memory and no measurable CPU
+while idle. For each file that lands in the watch folder it:
 
 1. waits until the file has stopped growing and nothing else has it open,
 2. moves it into a new private working folder, so the watch folder is empty again,
@@ -13,6 +17,21 @@ memory and no measurable CPU while idle. For each file that lands in the watch f
 
 **Viewer** (`--view <folder>`). The window. It extracts the G-code, analyses it on a background thread and
 shows the result. Because it is a separate process, a crash in the window never takes the watcher down.
+
+## What the installer does
+
+| Step | How |
+|---|---|
+| Program | Copied to `%LOCALAPPDATA%\PrintCheck\bin\printcheck.exe` |
+| Watch folder | `%LOCALAPPDATA%\PrintCheck\PrintCheck` is created |
+| Folder icon | `printcheck.ico` is written next to the program, and a hidden `desktop.ini` in the watch folder points at it |
+| Quick access pin | Explorer's own "Pin to Quick access" action is invoked on the folder, unless it is already pinned |
+| Start menu | A shortcut `PrintCheck.lnk` in the user's Start menu programs folder |
+| Installed apps | An entry under `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\PrintCheck` |
+| Start at login | See below |
+
+Everything is per user. Nothing needs administrator rights and nothing is written outside the user profile
+and the user's part of the registry. Uninstalling reverses each step.
 
 ## Start at login
 
@@ -27,7 +46,7 @@ Windows starts every program in that list when you log in, without administrator
 scheduled task or service. The tray menu item **Start at login** adds or removes that value. It also appears
 in Task Manager > Startup apps, where it can be disabled.
 
-A second copy that is started while one is running exits immediately.
+A second copy of the watcher that is started while one is running opens the watch folder and exits.
 
 ## Folders
 
@@ -36,7 +55,8 @@ Everything lives in `%LOCALAPPDATA%\PrintCheck`:
 ```
 PrintCheck\
   bin\printcheck.exe        the program
-  Inbox\                    the watch folder: export sliced files here
+  PrintCheck\               the watch folder: export sliced files here (pinned to Quick access)
+  printcheck.ico            the icon used for the folder and the shortcuts
   config\settings.toml      settings
   config\mapping.toml       what the G-code commands mean
   work\<date>-<name>\       one folder per print
@@ -97,9 +117,11 @@ computer is what you send through the chat panel, which goes through your own Cl
 ## Command line
 
 ```
-printcheck                     run in the background (tray icon + watcher)
-printcheck --install           copy to the program folder, start at login, start now
-printcheck --uninstall         stop, remove start at login, delete all PrintCheck files
+printcheck                     setup window, or the watcher when it is the installed copy
+printcheck --setup             open the setup window
+printcheck --watch             run the watcher (tray icon + folder watcher)
+printcheck --install           install with the default options, no window
+printcheck --uninstall         stop, undo every install step, delete all PrintCheck files
 printcheck --where             print the watch folder and the other locations
 printcheck --history           open the saved chats
 printcheck --analyze f.gcode   print the analysis summary of a G-code file
@@ -118,7 +140,8 @@ printcheck --trim in out       make a small test copy of a G-code file
 | `src/mapping.rs`, `src/default_mapping.toml` | the command mapping |
 | `src/watcher.rs` | tray icon and folder watcher |
 | `src/job.rs` | working folders, saved chats, clean-up and retention |
-| `src/viewer.rs`, `timeline.rs`, `geomap.rs`, `view3d.rs`, `theme.rs` | the window |
+| `src/viewer.rs`, `timeline.rs`, `geomap.rs`, `view3d.rs`, `theme.rs` | the print window |
 | `src/chat.rs`, `chat_ui.rs` | the Claude Code child process and the chat panel |
-| `src/install.rs`, `winutil.rs` | install, uninstall, start at login, tray helpers |
+| `src/setup_ui.rs`, `install.rs`, `winutil.rs` | setup window, install and uninstall steps, Windows helpers |
+| `src/icon.rs`, `build.rs` | the logo, drawn in code, and embedding it in the executable |
 | `tests/parser.rs` | parser tests against the trimmed samples |

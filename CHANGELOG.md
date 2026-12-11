@@ -1,9 +1,5 @@
 # Changelog
 
-## Unreleased
-
-- Overhang slider: highlights every surface steeper than a chosen angle, coloured by whether it has support under it.
-
 ## beta 0.1
 
 First public build.
@@ -17,4 +13,7 @@ First public build.
 - Grouped list of cooling changes the G-code makes on its own, and of unrecognised commands.
 - Chat panel that uses the installed Claude Code: model switch, reset, saved history, read-only access.
 - Command mapping in `mapping.toml`, generated from Bambu Lab X2D files.
-- Install, start at login and uninstall for the current user without administrator rights.
+- Setup window: install, update and uninstall for the current user without administrator rights. Pins the
+  PrintCheck watch folder to Quick access with its own icon, adds a Start menu entry and an Installed-apps entry.
+- Overhang slider: highlights every surface steeper than a chosen angle, coloured by whether it has support under it.
+- Project logo, used for the program, the watch folder and the setup window.

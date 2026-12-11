@@ -1,6 +1,6 @@
 # Configuration
 
-Both files are in `%LOCALAPPDATA%\PrintCheck\config\` (tray icon > **Open settings folder**).
+Both files are in `%LOCALAPPDATA%\PrintCheck\config\`.
 Deleting a file restores its defaults the next time PrintCheck starts.
 
 ## settings.toml
@@ -10,7 +10,7 @@ Restart PrintCheck after editing (tray icon > Quit, then start it again from
 
 | Key | Default | Meaning |
 |---|---|---|
-| `watch_folder` | `%LOCALAPPDATA%\PrintCheck\Inbox` | Folder that is watched for exported files |
+| `watch_folder` | `%LOCALAPPDATA%\PrintCheck\PrintCheck` | Folder that is watched for exported files |
 | `keep_prints` | `30` | How many past prints (analysis and chats, never the G-code) are kept |
 | `default_model` | `"haiku"` | Model for a new chat |
 | `models` | `["haiku", "sonnet", "opus"]` | Models offered in the chat dropdown. Any name `claude --model` accepts. |

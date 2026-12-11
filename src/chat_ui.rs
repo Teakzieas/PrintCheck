@@ -263,7 +263,7 @@ impl ChatPanel {
             }
             ClaudeStatus::NotInstalled => {
                 ui.colored_label(Color32::from_rgb(230, 150, 60), "Claude Code was not found on this computer.");
-                ui.label("Install it from https://claude.com/claude-code, sign in, then press \"Check again\". If it is installed in an unusual place, put the full path in claude_path in settings.toml (tray icon > Open settings folder).");
+                ui.label("Install it from https://claude.com/claude-code, sign in, then press \"Check again\". If it is installed in an unusual place, put the full path in claude_path in settings.toml (in the config folder next to the program).");
                 if ui.button("Check again").clicked() {
                     self.check_status(&ctx);
                 }

@@ -149,6 +149,7 @@ message is sent.
 - The model dropdown applies from the next message. The default is the small, fast model.
 - **Reset** starts a new conversation about the same print.
 - **History** lists saved chats. Opening one continues it, also after the print window was closed.
+  Without a print window, `printcheck.exe --history` opens the same list.
 - Enter sends, Shift + Enter adds a line, **Stop** ends a running reply.
 - Under each reply is the model, the cost figure Claude Code reports, token counts and the duration.
   On a subscription the cost figure is an equivalent, not a charge.

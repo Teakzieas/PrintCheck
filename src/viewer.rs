@@ -422,7 +422,7 @@ fn plate_ui(ui: &mut egui::Ui, p: &mut PlateView, ticks: &mut BTreeMap<String, b
                     ui.end_row();
                 }
             });
-            ui.label(RichText::new("Add a line for each to the [commands] table of mapping.toml once you know what it does (tray icon > Open settings folder).").color(MUTED).small());
+            ui.label(RichText::new("Add a line for each to the [commands] table of mapping.toml once you know what it does.").color(MUTED).small());
         }
     });
     ui.add_space(20.0);
