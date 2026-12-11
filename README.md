@@ -11,7 +11,7 @@ G-code is deleted, so the folder is always empty for the next print.
 
 ![PrintCheck in action](docs/images/showcase.gif)
 
-**Website and video: [printcheck.divyessh.my](https://printcheck.divyessh.my)**
+**Website and video: [printcheck.divyessh.my](https://printcheck.divyessh.my)** ([video file](docs/images/printcheck-showcase.mp4))
 
 It was written for a Bambu Lab X2D (dual nozzle) with hand-tuned multi-material profiles, where one forgotten
 support, interface or fan setting ruins a long print. It reads plain G-code, so the mapping of commands to

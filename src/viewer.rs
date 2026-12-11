@@ -373,7 +373,9 @@ impl eframe::App for App {
                     }
                     let s = pose.section.clamp(0.0, 3.0);
                     let (lo, hi) = (s.floor() as usize, (s.ceil() as usize).min(3));
-                    let y = offsets[lo] + (offsets[hi] - offsets[lo]) * (s - lo as f32);
+                    // Section 0 is the very top of the page, so a warning banner above the first card is in view.
+                    let at = |i: usize| if i == 0 { 0.0 } else { offsets[i] };
+                    let y = at(lo) + (at(hi) - at(lo)) * (s - lo as f32);
                     scroll_to = Some((y - 4.0).max(0.0));
                     if pose.done {
                         self.demo = None;
