@@ -4,35 +4,9 @@
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-/// The app icon, drawn in code: a rounded teal square with a white tick.
+/// The app icon. See `icon.rs`.
 pub fn icon_rgba(size: u32) -> Vec<u8> {
-    let s = size as f32;
-    let mut px = vec![0u8; (size * size * 4) as usize];
-    let seg = |px_: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32| -> f32 {
-        let (vx, vy) = (bx - ax, by - ay);
-        let t = (((px_ - ax) * vx + (py - ay) * vy) / (vx * vx + vy * vy)).clamp(0.0, 1.0);
-        ((px_ - ax - t * vx).powi(2) + (py - ay - t * vy).powi(2)).sqrt()
-    };
-    for y in 0..size {
-        for x in 0..size {
-            let (fx, fy) = ((x as f32 + 0.5) / s, (y as f32 + 0.5) / s);
-            // rounded square
-            let r = 0.22;
-            let dx = (fx - 0.5).abs() - (0.5 - r);
-            let dy = (fy - 0.5).abs() - (0.5 - r);
-            let outside = (dx.max(0.0).powi(2) + dy.max(0.0).powi(2)).sqrt() - r;
-            let a = (0.5 - outside * s).clamp(0.0, 1.0);
-            let d = seg(fx, fy, 0.24, 0.53, 0.43, 0.72).min(seg(fx, fy, 0.43, 0.72, 0.78, 0.30));
-            let tick = (0.5 - (d - 0.075) * s).clamp(0.0, 1.0);
-            let bg = [18.0, 140.0, 126.0];
-            let i = ((y * size + x) * 4) as usize;
-            for c in 0..3 {
-                px[i + c] = (bg[c] * (1.0 - tick) + 255.0 * tick) as u8;
-            }
-            px[i + 3] = (a * 255.0) as u8;
-        }
-    }
-    px
+    crate::icon::icon_rgba(size)
 }
 
 #[cfg(windows)]

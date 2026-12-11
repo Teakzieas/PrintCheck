@@ -15,6 +15,24 @@ pub const CELL: f64 = 1.0;
 /// Cells this far (in cells) from anything below still count as supported.
 const TOLERANCE: usize = 1;
 const MAX_DEPTH: u8 = 60;
+/// Layer distances at which a new cell is compared with what is below it.
+/// A sloped surface that steps one cell sideways every k layers is caught at that k.
+const LOOK_BACK: [usize; 12] = [1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 15, 20];
+/// Sideways step, in cells, that the comparison can resolve (one cell of tolerance plus half a cell).
+const STEP_CELLS: f64 = 1.5;
+
+/// A cell where the part grows sideways over the layers below.
+#[derive(Clone, Copy, Debug)]
+pub struct Overhang {
+    pub x: u16,
+    pub y: u16,
+    /// Angle from vertical in degrees: 0 is a vertical wall, 90 a flat ceiling.
+    pub angle: u8,
+    /// Number of layers this step of the surface lasts.
+    pub span: u8,
+    /// Support material is directly underneath.
+    pub supported: bool,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -110,6 +128,18 @@ impl Bits {
         }
         out
     }
+    /// True when any cell within `r` cells of (x, y) is set.
+    pub fn dilate_get(&self, x: usize, y: usize, r: usize) -> bool {
+        for yy in y.saturating_sub(r)..=(y + r).min(self.h.saturating_sub(1)) {
+            for xx in x.saturating_sub(r)..=(x + r).min(self.w.saturating_sub(1)) {
+                if self.get(xx, yy) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     pub fn cells(&self) -> Vec<(u16, u16)> {
         let mut v = Vec::new();
         for y in 0..self.h {
@@ -164,6 +194,7 @@ pub struct LayerGeo {
     /// (x, y, reach in cells, printed as bridge)
     pub unsupported: Vec<(u16, u16, u8, bool)>,
     pub overhang_walls: Vec<(u16, u16)>,
+    pub overhangs: Vec<Overhang>,
     pub support_area: f64,
     pub unsupported_area: f64,
     pub overhang_wall_area: f64,
@@ -232,6 +263,23 @@ impl Geometry {
     pub fn serious(&self) -> Vec<&Patch> {
         self.patches.iter().filter(|p| p.serious()).collect()
     }
+    /// Area (mm2) of overhang at least `min_angle` degrees from vertical: (with support under it, without).
+    pub fn overhang_area(&self, min_angle: u8) -> (f64, f64) {
+        let (mut with, mut without) = (0usize, 0usize);
+        for l in &self.layers {
+            for o in &l.overhangs {
+                if o.angle >= min_angle {
+                    if o.supported {
+                        with += 1;
+                    } else {
+                        without += 1;
+                    }
+                }
+            }
+        }
+        (with as f64 * CELL * CELL, without as f64 * CELL * CELL)
+    }
+
     pub fn layer(&self, layer: u32) -> Option<&LayerGeo> {
         self.layers.iter().find(|l| l.layer == layer)
     }
@@ -250,6 +298,8 @@ pub struct GeoBuilder {
     path: Vec<(f32, f32)>,
     path_outer: bool,
     prev_solid: Bits,
+    prev_model: Bits,
+    model_history: Vec<(f64, Bits)>,
     support_history: Vec<Bits>,
     object_grid: Vec<u32>,
     contacts: HashMap<u32, Contact>,
@@ -277,6 +327,8 @@ impl GeoBuilder {
             path: Vec::new(),
             path_outer: false,
             prev_solid: Bits::new(w, h),
+            prev_model: Bits::new(w, h),
+            model_history: Vec::new(),
             support_history: Vec::new(),
             object_grid: vec![0; w * h],
             contacts: HashMap::new(),
@@ -543,6 +595,37 @@ impl GeoBuilder {
                 }
             }
         }
+        // Overhang angle of every cell that is new in this layer.
+        if layer > 1 && !solid.is_empty() {
+            let fresh = solid.and_not(&self.support).and_not(&self.prev_model);
+            if !fresh.is_empty() {
+                let mut sup_near = Bits::new(self.w, self.h);
+                for s in &self.support_history {
+                    sup_near.or_with(s);
+                }
+                let sup_near = sup_near.dilate();
+                let mut left = fresh;
+                let n = self.model_history.len();
+                for k in LOOK_BACK {
+                    if k > n || left.is_empty() {
+                        break;
+                    }
+                    let (zk, below) = &self.model_history[n - k];
+                    let over = left.and_not(below);
+                    if over.is_empty() {
+                        continue;
+                    }
+                    let rise = (z - zk).max(0.01);
+                    let angle = (STEP_CELLS * CELL / rise).atan().to_degrees().round().clamp(0.0, 90.0) as u8;
+                    for (x, y) in over.cells() {
+                        // Nothing at all nearby below: a flat ceiling.
+                        let flat = k == 1 && !self.prev_solid.dilate_get(x as usize, y as usize, 2);
+                        lg.overhangs.push(Overhang { x, y, angle: if flat { 90 } else { angle }, span: k.min(255) as u8, supported: sup_near.get(x as usize, y as usize) });
+                    }
+                    left = left.and_not(&over);
+                }
+            }
+        }
         lg.overhang_walls = self.overhang.cells();
         lg.overhang_wall_area = lg.overhang_walls.len() as f64 * CELL * CELL;
         lg.support_area = self.support.count() as f64 * CELL * CELL;
@@ -557,6 +640,13 @@ impl GeoBuilder {
         lg.interface = self.interface.clone();
         self.out.layers.push(lg);
 
+        // Model only (no supports), grown by one cell, for the overhang comparison of later layers.
+        let model_only = solid.and_not(&self.support);
+        self.model_history.push((z, model_only.dilate()));
+        if self.model_history.len() > 20 {
+            self.model_history.remove(0);
+        }
+        self.prev_model = model_only;
         self.prev_solid = solid;
         self.support_history.push(self.support.clone());
         if self.support_history.len() > 3 {
