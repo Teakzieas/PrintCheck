@@ -1,3 +1,4 @@
 /target
 /samples/*.3mf
 /samples/*.gcode
+/.claude
